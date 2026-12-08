@@ -27,7 +27,7 @@ use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
     cards as c, colour, radius, shell, size, space, status_label, text, theme, viz, widgets as w,
 };
-use crate::desktop::net::memo;
+use crate::desktop::net::{memo, Net};
 use crate::desktop::App;
 
 pub(super) const PROJECTS_KEY: &str = "board:projects";
@@ -43,6 +43,16 @@ const SHOWN: &str = "projects:shown";
 /// The shared label vocabulary. Not under `board:` — it outlives any one
 /// project, so a create's invalidation sweep has no business dropping it.
 pub(super) const LABELS_KEY: &str = "projects:labels";
+
+pub(super) fn add_label(net: &mut Net, label: &Value) {
+    let id = str_at(label, "id");
+    net.edit(LABELS_KEY, |v| {
+        if let Some(all) = v.as_array_mut().filter(|a| !a.iter().any(|l| str_at(l, "id") == id)) {
+            all.push(label.clone());
+        }
+    });
+    net.refresh(LABELS_KEY);
+}
 /// Where a new label's reply is collected.
 const NEW_LABEL_KEY: &str = "projects:new-label";
 
@@ -202,13 +212,13 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     // too.
     if net.data(CREATE_KEY).is_some() {
         net.invalidate(CREATE_KEY);
-        net.invalidate(PROJECTS_KEY);
-        net.invalidate("home");
-        net.invalidate(super::chrome::COUNTS);
-        net.invalidate_prefix("task:");
+        net.refresh(PROJECTS_KEY);
+        net.refresh("home");
+        net.refresh(super::chrome::COUNTS);
+        net.refresh_prefix("task:");
         // The form hands out tasks too, so an assignee's personal list is stale
         // the moment this succeeds.
-        net.invalidate_prefix("mytasks");
+        net.refresh_prefix("mytasks");
         app.board.creating = None;
     }
 
@@ -220,7 +230,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if let Some(label) = created {
         let net = app.net.as_mut().unwrap();
         net.invalidate(NEW_LABEL_KEY);
-        net.invalidate(LABELS_KEY);
+        add_label(net, &label);
         if let Some(draft) = app.board.creating.as_mut() {
             let id = str_at(&label, "id").to_owned();
             if !id.is_empty() && !draft.labels.contains(&id) {

@@ -954,7 +954,7 @@ fn settle(net: &mut Net, s: &mut State) {
         match net.peek(ACTION_KEY).cloned() {
             Some(Ok(_)) => {
                 net.invalidate(ACTION_KEY);
-                net.invalidate(FOLDERS_KEY);
+                net.refresh(FOLDERS_KEY);
                 s.adding = false;
             }
             Some(Err(e)) => {
@@ -1393,8 +1393,8 @@ fn settle_members(ctx: &egui::Context, net: &mut Net, s: &mut State) {
     match net.peek(MEMBERS_ACTION_KEY).cloned() {
         Some(Ok(data)) => {
             net.invalidate(MEMBERS_ACTION_KEY);
-            net.invalidate(MEMBERS_KEY);
-            net.invalidate(PEOPLE_KEY);
+            net.refresh(MEMBERS_KEY);
+            net.refresh(PEOPLE_KEY);
             match action {
                 Some(MemberAction::Add) => {
                     let person = data.get("person");

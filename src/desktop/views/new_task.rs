@@ -98,7 +98,7 @@ fn settle_uploads(ctx: &egui::Context, net: &mut crate::desktop::net::Net, s: &m
         }
         s.uploading = None;
         net.invalidate(FILE_KEY);
-        net.invalidate_prefix("task:");
+        net.refresh_prefix("task:");
     }
     if s.pending.is_empty() {
         return;
@@ -119,7 +119,7 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
     net.get_once(LABELS_KEY, "/api/user/labels");
     if let Some(label) = net.data(LABEL_KEY).cloned() {
         net.invalidate(LABEL_KEY);
-        net.invalidate(LABELS_KEY);
+        super::projects::add_label(net, &label);
         let id = str_at(&label, "id").to_owned();
         if !id.is_empty() && !d.labels.contains(&id) {
             d.labels.push(id);
@@ -143,11 +143,8 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
             w::toast(ctx, format!("Created \u{201c}{}\u{201d}{attaching}.", d.title.trim()), false);
             state.pending.extend(d.files.drain(..).map(|f| (id.clone(), f.body)));
             net.invalidate(KEY);
-            net.invalidate_prefix("home");
-            net.invalidate_prefix("mytasks");
-            net.invalidate_prefix("board:");
-            net.invalidate_prefix("palette:");
-            net.invalidate(super::chrome::COUNTS);
+            super::board::after_archive(net);
+            net.refresh_prefix("palette:");
             state.draft = None;
             return;
         }

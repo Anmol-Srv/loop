@@ -337,7 +337,7 @@ pub fn pump_uploads(app: &mut App, ctx: &egui::Context) {
             }
             // The page refetches the task when it is showing this one.
             if app.task.as_deref() == Some(task.as_str()) {
-                net.invalidate(TASK_KEY);
+                net.refresh(TASK_KEY);
             }
             q.current = None;
         }
@@ -463,7 +463,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
     let mut label_patch: Option<Vec<String>> = None;
     if let Some(label) = net.data(NEW_LABEL_KEY).cloned() {
         net.invalidate(NEW_LABEL_KEY);
-        net.invalidate(LABELS_KEY);
+        super::projects::add_label(net, &label);
         let mut picked = local.labels.clone().unwrap_or_else(|| label_ids(&task));
         if let Some(id) = str_of(&label, "id").filter(|id| !picked.iter().any(|p| p == id)) {
             picked.push(id.to_owned());
@@ -1085,6 +1085,15 @@ fn agent_action(
     local: &mut Local,
 ) {
     let base = format!("/api/user/tasks/{task_id}");
+    let answers = match &ask {
+        session::Ask::Answer(_) => Some("question"),
+        session::Ask::Approve | session::Ask::Changes(_) => Some("review"),
+        session::Ask::ApprovePlan | session::Ask::PlanChanges(_) => Some("plan"),
+        session::Ask::Instruct(_) => None,
+    };
+    if let Some(kind) = answers {
+        super::home::handled(net, task_id, Some(kind));
+    }
     let (path, body, done) = match ask {
         session::Ask::Answer(body) => (
             format!("{base}/answer"),
@@ -1138,7 +1147,7 @@ fn settle_agent(ctx: &egui::Context, net: &mut crate::desktop::net::Net, local: 
         None => {}
     }
     invalidate_after_move(net);
-    net.invalidate(AGENTS_KEY);
+    net.refresh(AGENTS_KEY);
 }
 
 // ---------------------------------------------------------------- the rail
@@ -1703,24 +1712,29 @@ fn settle_move(net: &mut crate::desktop::net::Net, local: &mut Local) {
     if !local.patching || net.is_loading(PATCH_KEY) {
         return;
     }
-    let Some(result) = net.peek(PATCH_KEY) else {
+    let Some(result) = net.peek(PATCH_KEY).cloned() else {
         return;
     };
+    if let Ok(v) = &result {
+        if str_of(v, "status") != Some("proposed") {
+            net.merge(v);
+        }
+    }
     local.notice = Some(match result {
-        Ok(v) if str_of(v, "status") == Some("proposed") => (
+        Ok(v) if str_of(&v, "status") == Some("proposed") => (
             "Awaiting approval: you do not hold write on this project, so the \
              move was recorded as a proposed change."
                 .to_string(),
             false,
         ),
         Ok(v) => (
-            match str_of(v, "status") {
+            match str_of(&v, "status") {
                 Some(next) => format!("Moved to {}.", status_label(next)),
                 None => "Moved.".to_string(),
             },
             false,
         ),
-        Err(e) => (e.to_string(), true),
+        Err(e) => (e, true),
     });
     local.patching = false;
     invalidate_after_move(net);
@@ -1743,6 +1757,7 @@ fn patch_status(
     if let Some(reason) = reason {
         body["manualReason"] = json!(reason);
     }
+    net.merge(&json!({ "id": task_id, "status": next }));
     // Drop the previous attempt's reply so the notice belongs to this one.
     net.invalidate(PATCH_KEY);
     net.patch(PATCH_KEY, &format!("/api/user/tasks/{task_id}"), body);
@@ -1758,6 +1773,15 @@ fn save_details(
     local: &mut Local,
 ) {
     local.notice = None;
+    let shown: serde_json::Map<String, Value> = body
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| matches!(k.as_str(), "title" | "body" | "priority" | "category" | "folderName"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .chain([("id".to_owned(), json!(task_id))])
+        .collect();
+    net.merge(&Value::Object(shown));
     net.invalidate(DETAILS_KEY);
     net.patch(
         DETAILS_KEY,
@@ -1778,15 +1802,21 @@ fn settle_details(
     if !local.saving || net.is_loading(DETAILS_KEY) {
         return;
     }
-    let (notice, ok) = match net.peek(DETAILS_KEY) {
-        Some(Ok(v)) if str_of(v, "status") == Some("proposed") => (
+    let reply = net.peek(DETAILS_KEY).cloned();
+    if let Some(Ok(v)) = &reply {
+        if str_of(v, "status") != Some("proposed") {
+            net.merge(v);
+        }
+    }
+    let (notice, ok) = match reply {
+        Some(Ok(v)) if str_of(&v, "status") == Some("proposed") => (
             "Awaiting approval: you do not hold write on this project, so the \
              edit was recorded as a proposed change."
                 .to_string(),
             true,
         ),
         Some(Ok(_)) => ("Saved.".to_string(), true),
-        Some(Err(e)) => (e.to_string(), false),
+        Some(Err(e)) => (e, false),
         None => (String::new(), false),
     };
     if !notice.is_empty() {
@@ -1814,11 +1844,7 @@ fn settle_details(
 /// This task, the board, the dashboard and the personal list all show the
 /// status we have just changed.
 pub(super) fn invalidate_after_move(net: &mut crate::desktop::net::Net) {
-    net.invalidate_prefix("task:");
-    net.invalidate_prefix("board:");
-    net.invalidate_prefix("mytasks");
-    net.invalidate("home");
-    net.invalidate(super::chrome::COUNTS);
+    super::board::after_archive(net);
 }
 
 /// The evidence prompt, and the two-step it runs.
@@ -1840,7 +1866,7 @@ fn prompt_panel(
             Some(Ok(_)) => {
                 local.attaching = false;
                 local.prompt = None;
-                net.invalidate(ARTIFACTS_KEY);
+                net.refresh(ARTIFACTS_KEY);
                 local.notice = Some(("Attached.".to_string(), false));
             }
             Some(Err(e)) => {
@@ -1950,8 +1976,8 @@ fn resources(
             local.resource_error = Some(e.to_string());
         }
         local.removing = false;
-        net.invalidate(ARTIFACTS_KEY);
-        net.invalidate(TASK_KEY);
+        net.refresh(ARTIFACTS_KEY);
+        net.refresh(TASK_KEY);
     }
     if can_write {
         dropped_files(ui.ctx(), &local.intake);
@@ -2571,11 +2597,16 @@ fn activity(
     local: &mut Local,
 ) {
     if local.posting_note && !net.is_loading(NOTE_KEY) {
-        match net.peek(NOTE_KEY) {
-            Some(Ok(_)) => {
+        match net.peek(NOTE_KEY).cloned() {
+            Some(Ok(note)) => {
                 local.posting_note = false;
                 local.note.clear();
-                net.invalidate(NOTES_KEY);
+                net.edit(NOTES_KEY, |v| {
+                    if let Some(all) = v.as_array_mut() {
+                        all.push((*note).clone());
+                    }
+                });
+                net.refresh(NOTES_KEY);
             }
             Some(Err(e)) => {
                 local.note_error = Some(e.to_string());

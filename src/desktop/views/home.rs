@@ -47,7 +47,7 @@ use crate::desktop::design::{
     avatar, cards as c, colour, radius, shell, size, space, status_colour, status_label, text, theme,
     viz, widgets as w,
 };
-use crate::desktop::net::memo;
+use crate::desktop::net::{memo, Net};
 use crate::desktop::{App, Tab};
 
 const HOME: &str = "home";
@@ -1355,6 +1355,19 @@ fn list<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
+}
+
+pub(super) fn handled(net: &mut Net, task: &str, kind: Option<&str>) {
+    net.edit(HOME, |home| {
+        for list in ["needsAttention", "triage"] {
+            if let Some(items) = home.get_mut(list).and_then(Value::as_array_mut) {
+                items.retain(|i| {
+                    let about = str_at(i, "taskId") == Some(task);
+                    !(about && kind.is_none_or(|k| str_at(i, "kind").unwrap_or("triage") == k))
+                });
+            }
+        }
+    });
 }
 
 fn num(value: &Value, key: &str) -> i64 {

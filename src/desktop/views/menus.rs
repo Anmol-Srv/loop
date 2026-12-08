@@ -391,6 +391,7 @@ impl Tasks {
             }
             // Undone as easily as it was done, so it does not ask.
             Pick::Act(Act::Restore) => {
+                put_away(net, &id, Value::Null);
                 net.post(KEY, &format!("{path}/restore"), json!({}));
                 "Restored.".to_owned()
             }
@@ -412,10 +413,14 @@ impl Tasks {
                 return;
             }
             Pick::Accept(into) => {
-                let body = match &into {
-                    Some((project, _)) => json!({ "projectId": project }),
-                    None => json!({}),
+                let (body, shown) = match &into {
+                    Some((project, name)) => (
+                        json!({ "projectId": project }),
+                        json!({ "id": id, "status": "open", "projectId": project, "projectName": name }),
+                    ),
+                    None => (json!({}), json!({ "id": id, "status": "open" })),
                 };
+                decided(net, &id, &shown);
                 net.post(KEY, &format!("{path}/accept"), body);
                 self.deciding = Some(id);
                 match into {
@@ -430,6 +435,7 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                net.merge(&json!({ "id": id, "priority": p }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 format!("Priority set to P{p}.")
             }
@@ -440,6 +446,8 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                let name = into.as_ref().map(|(_, name)| name.as_str());
+                net.merge(&json!({ "id": id, "projectId": to, "projectName": name }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 match into {
                     Some((_, name)) => format!("Moved to {name}."),
@@ -452,6 +460,7 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                net.merge(&json!({ "id": id, "folderName": name }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 match &name {
                     Some(n) => format!("Folder set to {n}."),
@@ -465,6 +474,7 @@ impl Tasks {
     fn send(&mut self, net: &mut Net, a: Ask) {
         let path = format!("/api/user/tasks/{}", a.id);
         net.invalidate(KEY);
+        put_away(net, &a.id, json!(chrono::Utc::now().to_rfc3339()));
         match a.act {
             Act::Delete => net.send(KEY, reqwest::Method::DELETE, &path, Value::Null),
             _ => net.post(KEY, &format!("{path}/archive"), json!({})),
@@ -476,6 +486,22 @@ impl Tasks {
     }
 }
 
+fn decided(net: &mut Net, id: &str, shown: &Value) {
+    net.merge(shown);
+    super::home::handled(net, id, Some("triage"));
+    net.edit(super::chrome::COUNTS, |c| {
+        if let Some(n) = c.get("triage").and_then(Value::as_i64) {
+            c["triage"] = json!((n - 1).max(0));
+        }
+    });
+}
+
+fn put_away(net: &mut Net, id: &str, archived_at: Value) {
+    net.drop_where(|x| str_at(x, "id") == id);
+    super::home::handled(net, id, None);
+    net.merge(&json!({ "id": id, "archivedAt": archived_at }));
+}
+
 /// Fold in the reply to a task action and ask for the yes one needs. Once a
 /// frame, from the shell, so the dialog sits over whichever page asked.
 /// Returns the id of a task just deleted, so its page can leave.
@@ -483,13 +509,14 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let mut gone = None;
     if let Some((done, deletes)) = s.sent.take_if(|_| !net.is_loading(KEY)) {
         s.deciding = None;
-        match net.peek(KEY) {
-            Some(Ok(v)) if str_at(v, "status") == "proposed" => w::toast(
+        match net.peek(KEY).cloned() {
+            Some(Ok(v)) if str_at(&v, "status") == "proposed" => w::toast(
                 ctx,
                 "Awaiting approval: you do not hold write on this project, so it was recorded as a proposed change.",
                 false,
             ),
-            Some(Ok(_)) => {
+            Some(Ok(v)) => {
+                net.merge(&v);
                 match s.pop.take() {
                     Some(p) => w::popup(ctx, p),
                     None => w::toast(ctx, done, false),
@@ -498,13 +525,13 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
             }
             Some(Err(e)) => {
                 s.pop = None;
-                w::toast(ctx, e.clone(), true)
+                w::toast(ctx, e, true)
             }
             None => {}
         }
         net.invalidate(KEY);
         after_archive(net);
-        net.invalidate(AGENTS_KEY);
+        net.refresh(AGENTS_KEY);
     }
 
     dismiss_dialog(ctx, net, s);
@@ -586,6 +613,7 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
             json!({ "reason": reason })
         };
         net.invalidate(KEY);
+        decided(net, id, &json!({ "id": id, "status": "dropped" }));
         net.post(KEY, &format!("/api/user/tasks/{id}/dismiss"), body);
         s.deciding = Some(std::mem::take(id));
         s.sent = Some(("Dismissed.".to_owned(), None));
@@ -629,6 +657,15 @@ fn handoff_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         let h = s.handoff.take().expect("checked above");
         let brief = h.brief.trim();
         net.invalidate(KEY);
+        net.merge(&json!({
+            "id": h.task,
+            "delegate": {
+                "id": h.agent_id,
+                "name": h.agent_name,
+                "state": "handed_off",
+                "delegatedAt": chrono::Utc::now().to_rfc3339(),
+            },
+        }));
         net.post(
             KEY,
             &format!("/api/user/tasks/{}/handoff", h.task),
@@ -668,6 +705,7 @@ fn take_back_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
     if go {
         s.take_back = None;
         net.invalidate(KEY);
+        net.merge(&json!({ "id": id, "delegate": null }));
         net.post(KEY, &format!("/api/user/tasks/{id}/takeback"), json!({}));
         s.sent = Some(("Taken back \u{2014} the agent no longer has this task.".to_owned(), None));
         s.pop = Some(

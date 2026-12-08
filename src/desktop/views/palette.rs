@@ -52,8 +52,8 @@ struct Hit {
 pub fn open(app: &mut App) {
     app.palette = State { open: true, ..State::default() };
     if let Some(n) = app.net.as_mut() {
-        n.invalidate(TASKS);
-        n.invalidate(PROJECTS);
+        n.refresh(TASKS);
+        n.refresh(PROJECTS);
     }
 }
 

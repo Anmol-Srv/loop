@@ -425,6 +425,28 @@ fn a_and_d_decide_the_hovered_row() {
 }
 
 #[test]
+fn a_decision_leaves_the_list_at_once_and_the_rest_stay_while_it_lands() {
+    let once: Fixtures = Vec::new();
+    let app = RefCell::new(None);
+    let mut p = page(&app, &once, Tab::Triage, None, (1440.0, 1100.0), false);
+    for (k, v) in my_tasks(true, true) {
+        p.seed(k, v);
+    }
+    p.steps(4);
+    hover_row(&mut p, BUG_TITLE);
+    p.harness.key_press(egui::Key::A);
+    p.steps(2);
+    assert!(!p.has(BUG_TITLE), "gone before the server answers");
+    assert!(p.has(DM_TITLE) && p.has(IDEA_TITLE));
+
+    p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
+    p.steps(3);
+    assert!(p.has("Accepted \u{2014} it is an open task now."));
+    assert!(p.has(DM_TITLE), "the list stays on screen while it refetches");
+    assert!(!p.has("Loading triage"));
+}
+
+#[test]
 fn accept_into_is_on_the_right_click_menu() {
     let f = my_tasks(true, true);
     let app = RefCell::new(None);

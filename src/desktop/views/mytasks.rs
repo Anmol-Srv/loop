@@ -356,6 +356,7 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
                 let net = app.net.as_mut().unwrap();
                 let move_key = move_key(scope);
                 net.invalidate(move_key);
+                net.merge(&json!({ "id": id, "status": to }));
                 net.patch(move_key, &format!("/api/user/tasks/{id}"), json!({ "status": to, "expectedStatus": from }));
                 ui.ctx().data_mut(|d| d.insert_temp(scope.id(MOVING), (id, from, to)));
             }
@@ -1025,7 +1026,10 @@ fn settle_move(ctx: &egui::Context, net: &mut crate::desktop::net::Net, scope: S
         Ok(v) if str_at(&v, "status") == Some("proposed") => {
             w::toast(ctx, "Recorded as a proposed change \u{2014} it needs approval.", false)
         }
-        Ok(_) => w::toast(ctx, format!("Moved to {}.", status_label(&to)), false),
+        Ok(v) => {
+            net.merge(&v);
+            w::toast(ctx, format!("Moved to {}.", status_label(&to)), false)
+        }
         // The server's reason — a missing PR, a move the track does not have.
         Err(e) => w::toast(ctx, format!("{e} Open the task to finish the move there."), true),
     }

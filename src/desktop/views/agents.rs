@@ -1152,12 +1152,8 @@ fn settle(ctx: &egui::Context, net: &mut Net, local: &mut Local) {
     local.refresh_page = true;
     if pending == Pending::Revoke {
         // Revoking takes back every task the agent held.
-        net.invalidate_prefix("task:");
-        net.invalidate_prefix("board:");
-        net.invalidate_prefix("mytasks");
-        net.invalidate("home");
-        net.invalidate(super::agent_session::ACTIVE_KEY);
-        net.invalidate(super::chrome::COUNTS);
+        super::board::after_archive(net);
+        net.refresh(super::agent_session::ACTIVE_KEY);
     }
 }
 

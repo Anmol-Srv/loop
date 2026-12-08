@@ -296,11 +296,8 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     // A finished Add task: the list here, the flow strip, the sidebar counts
     // and both personal lists all hold a board without it.
     if net.data(ADD_KEY).is_some() {
-        net.invalidate_prefix("board:");
-        net.invalidate("home");
-        net.invalidate(super::chrome::COUNTS);
-        net.invalidate_prefix("task:");
-        net.invalidate_prefix("mytasks");
+        net.invalidate(ADD_KEY);
+        after_archive(net);
         app.board.adding = None;
     }
     let net = app.net.as_mut().unwrap();
@@ -373,7 +370,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     // A label made from the rail: it exists now, so it joins the set.
     if let Some(label) = net.data(&keys.new_label).cloned() {
         net.invalidate(&keys.new_label);
-        net.invalidate(LABELS_KEY);
+        super::projects::add_label(net, &label);
         let mut picked: Vec<String> = page.labels.clone().unwrap_or_else(|| {
             array(head.get("labels")).iter().map(|l| str_at(l, "id").to_owned()).collect()
         });
@@ -632,9 +629,9 @@ fn settle(net: &mut Net, keys: &Keys, page: &mut Page) {
             Some(Ok(reply)) => {
                 net.invalidate(&keys.patch);
                 // The list's rows and Home's projects carry these same fields.
-                net.invalidate(PROJECTS_KEY);
-                net.invalidate("home");
-                net.invalidate(super::chrome::COUNTS);
+                net.refresh(PROJECTS_KEY);
+                net.refresh("home");
+                net.refresh(super::chrome::COUNTS);
                 page.editing = None;
                 page.notice = Some(if str_at(&reply, "status") == "proposed" {
                     "Sent for approval \u{2014} it changes once someone signs off.".to_owned()
@@ -654,12 +651,12 @@ fn settle(net: &mut Net, keys: &Keys, page: &mut Page) {
     }
     if net.data(&keys.attach).is_some() {
         net.invalidate(&keys.attach);
-        net.invalidate(&keys.artifacts);
+        net.refresh(&keys.artifacts);
         page.attach = None;
     }
     if let Some(result) = net.peek(&keys.remove).cloned() {
         net.invalidate(&keys.remove);
-        net.invalidate(&keys.artifacts);
+        net.refresh(&keys.artifacts);
         page.removing = None;
         // A second Remove of the same link is a 404 that says so; the list
         // refresh already tells the truth, so that one is not an error.
@@ -1799,11 +1796,11 @@ pub(super) fn project_ask(p: &Value, act: Act) -> Ask {
 /// Everything that lists projects or tasks, once one has been archived,
 /// restored or deleted.
 pub(super) fn after_archive(net: &mut Net) {
-    net.invalidate_prefix("board:");
-    net.invalidate_prefix("home");
-    net.invalidate_prefix("task:");
-    net.invalidate_prefix("mytasks");
-    net.invalidate(super::chrome::COUNTS);
+    net.refresh_prefix("board:");
+    net.refresh_prefix("home");
+    net.refresh_prefix("task:");
+    net.refresh_prefix("mytasks");
+    net.refresh(super::chrome::COUNTS);
 }
 
 /// The asked-for project action: its confirmation, the request once it is
