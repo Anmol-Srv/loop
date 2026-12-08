@@ -12,22 +12,26 @@ import sys
 from PIL import Image, ImageDraw
 
 PLATE = (0x11, 0x12, 0x14)
-# macOS art occupies roughly this much of its tile; a full-bleed glyph looks
-# oversized next to every other icon in the Dock. The loop is round and
-# airy, so it takes a little more of the tile than a solid glyph would.
+# Apple's macOS template: an 824px body centred on a 1024px canvas. A plate
+# that fills the canvas looks oversized next to every other icon in the Dock.
+PAD = 100 / 1024
+# The loop is round and airy, so it takes a little more of the plate than a
+# solid glyph would.
 INSET = 0.68
 CORNER = 0.225
 
 
 def tile(logo: Image.Image, px: int) -> Image.Image:
     out = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    pad = round(px * PAD)
+    body = px - 2 * pad
     mask = Image.new("L", (px, px), 0)
     ImageDraw.Draw(mask).rounded_rectangle(
-        [0, 0, px - 1, px - 1], radius=int(px * CORNER), fill=255
+        [pad, pad, px - pad - 1, px - pad - 1], radius=int(body * CORNER), fill=255
     )
     out.paste(Image.new("RGBA", (px, px), PLATE + (255,)), (0, 0), mask)
 
-    inner = max(1, int(px * INSET))
+    inner = max(1, int(body * INSET))
     art = logo.resize((inner, inner), Image.LANCZOS)
     off = (px - inner) // 2
     out.alpha_composite(art, (off, off))
