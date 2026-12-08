@@ -62,6 +62,12 @@ fn ident(id: i64) -> String {
     format!("loop-notification-{id}")
 }
 
+pub fn listen(ctx: egui::Context) {
+    if system::bundled() {
+        system::listen(ctx);
+    }
+}
+
 pub fn withdraw(ids: &[i64]) {
     if system::bundled() {
         system::withdraw(&ids.iter().map(|&id| ident(id)).collect::<Vec<_>>());
@@ -76,13 +82,41 @@ pub fn withdraw_all() {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use block2::RcBlock;
-    use objc2::runtime::Bool;
+    use block2::{DynBlock, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{define_class, msg_send, AnyThread, DefinedClass};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound,
-        UNUserNotificationCenter,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationResponse,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "LoopNotificationDelegate"]
+        #[ivars = egui::Context]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn clicked(&self, _center: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                let task = response.notification().request().content().threadIdentifier().to_string();
+                if !task.is_empty() {
+                    crate::desktop::design::widgets::open_later(self.ivars(), task);
+                }
+                done.call(());
+            }
+        }
+    );
+
+    pub fn listen(ctx: egui::Context) {
+        let delegate: Retained<Delegate> = unsafe { msg_send![super(Delegate::alloc().set_ivars(ctx)), init] };
+        UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        std::mem::forget(delegate);
+    }
 
     pub fn bundled() -> bool {
         NSBundle::mainBundle().bundleIdentifier().is_some()
@@ -125,6 +159,7 @@ mod system {
         false
     }
     pub fn authorize() {}
+    pub fn listen(_: egui::Context) {}
     pub fn post(_: &str, _: Option<&str>, _: &str, _: &str) {}
     pub fn withdraw(_: &[String]) {}
     pub fn withdraw_all() {}

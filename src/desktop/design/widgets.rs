@@ -902,6 +902,11 @@ pub fn popup(ctx: &egui::Context, p: Popup) {
     ctx.request_repaint();
 }
 
+pub fn open_later(ctx: &egui::Context, task: String) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(POPUP_OPEN), task));
+    ctx.request_repaint();
+}
+
 /// The task a popup's action asked to open, once.
 pub fn take_popup_open(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(POPUP_OPEN)))
@@ -1008,7 +1013,7 @@ pub fn toasts(ctx: &egui::Context) {
         list.retain(|x| x.2 != c);
     }
     if let Some(task) = open {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(POPUP_OPEN), task));
+        open_later(ctx, task);
     }
     ctx.data_mut(|d| d.insert_temp(key, list));
     ctx.request_repaint_after(std::time::Duration::from_millis(if calm { 250 } else { 16 }));

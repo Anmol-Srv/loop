@@ -43,6 +43,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         design::theme::install(&cc.egui_ctx);
         menu::install(&cc.egui_ctx, views::chrome::VERSION);
+        notify::listen(cc.egui_ctx.clone());
         // The type scale is tuned for a comfortable reading size on a Mac's
         // scaled display, where egui's default points come out small. This is
         // one knob instead of nudging every token.
