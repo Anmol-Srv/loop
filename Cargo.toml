@@ -78,3 +78,6 @@ required-features = ["app"]
 # already well under budget.
 [profile.release]
 strip = true
+
+[profile.release.build-override]
+strip = false
