@@ -111,6 +111,7 @@ impl Net {
             // Each job is its own task, so one slow request no longer holds up
             // every page behind it.
             rt.block_on(async {
+                tokio::spawn(crate::desktop::notify::watch(client.clone()));
                 while let Some(job) = job_rx.recv().await {
                     let (client, reply_tx, repaint) = (client.clone(), reply_tx.clone(), repaint.clone());
                     tokio::spawn(async move {

@@ -19,7 +19,7 @@ use crate::desktop::App;
 
 const KEY: &str = "notifications";
 const READ_KEY: &str = "notifications:read";
-const PATH: &str = "/api/user/notifications";
+pub(crate) const PATH: &str = "/api/user/notifications";
 /// Seconds between polls.
 const EVERY: f64 = 30.0;
 const PANEL_W: f32 = 400.0;
@@ -81,6 +81,37 @@ fn excerpt(n: &Value) -> Option<String> {
     }
 }
 
+pub(crate) fn unseen(list: &[Value], seen: i64) -> Vec<&Value> {
+    list.iter()
+        .filter(|n| n.get("id").and_then(Value::as_i64).is_some_and(|id| id > seen))
+        .filter(|n| n.get("unread").and_then(Value::as_bool).unwrap_or(false))
+        .collect()
+}
+
+pub(crate) fn lines(n: &Value) -> (String, String) {
+    let (title, _, _) = words(n);
+    let task = str_of(n, "taskTitle").unwrap_or("A task");
+    let detail = match excerpt(n) {
+        Some(e) => format!("{task} \u{00B7} {e}"),
+        None => task.to_owned(),
+    };
+    (title, detail)
+}
+
+fn read(d: &mut Value, ids: Option<&[i64]>) {
+    let mut cleared = 0;
+    for n in d.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+        let picked = ids.is_none_or(|ids| n.get("id").and_then(Value::as_i64).is_some_and(|id| ids.contains(&id)));
+        if picked && n.get("unread").and_then(Value::as_bool) == Some(true) {
+            n["unread"] = json!(false);
+            cleared += 1;
+        }
+    }
+    if let Some(unread) = d.get("unread").and_then(Value::as_i64) {
+        d["unread"] = json!(if ids.is_some() { (unread - cleared).max(0) } else { 0 });
+    }
+}
+
 /// Poll, and announce what is new. Once a frame, before the page draws.
 pub fn tick(app: &mut App, ctx: &egui::Context) {
     let Some(net) = app.net.as_mut() else { return };
@@ -115,6 +146,8 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
                 .collect();
             if !ids.is_empty() {
                 let net = app.net.as_mut().expect("signed in");
+                net.edit(KEY, |d| read(d, Some(&ids)));
+                crate::desktop::notify::withdraw(&ids);
                 net.invalidate(READ_KEY);
                 net.post(READ_KEY, "/api/user/notifications/read", json!({ "ids": ids }));
             }
@@ -145,11 +178,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         STATE.with(|s| s.borrow_mut().newest = top.or(Some(0)));
         return;
     };
-    let new: Vec<&Value> = list
-        .iter()
-        .filter(|n| n.get("id").and_then(Value::as_i64).is_some_and(|id| id > seen))
-        .filter(|n| n.get("unread").and_then(Value::as_bool).unwrap_or(false))
-        .collect();
+    let new = unseen(&list, seen);
     if let Some(top) = top {
         STATE.with(|s| s.borrow_mut().newest = Some(top.max(seen)));
     }
@@ -158,12 +187,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         return;
     }
     for n in new.iter().rev() {
-        let (title, _, _) = words(n);
-        let task = str_of(n, "taskTitle").unwrap_or("A task");
-        let detail = match excerpt(n) {
-            Some(e) => format!("{task} \u{00B7} {e}"),
-            None => task.to_owned(),
-        };
+        let (title, detail) = lines(n);
         let tone = match str_of(n, "kind") {
             Some("question" | "plan" | "submitted") => w::PopTone::Agent,
             _ => w::PopTone::Info,
@@ -352,6 +376,8 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
         STATE.with(|s| s.borrow_mut().unread_only = only);
     }
     if mark_all {
+        net.edit(KEY, |d| read(d, None));
+        crate::desktop::notify::withdraw_all();
         net.invalidate(READ_KEY);
         net.post(READ_KEY, "/api/user/notifications/read", json!({}));
     }

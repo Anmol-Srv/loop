@@ -6,6 +6,7 @@
 pub mod design;
 pub mod menu;
 pub mod net;
+pub mod notify;
 pub mod views;
 
 // One credential store, shared with the CLI.
