@@ -5,10 +5,14 @@ use uuid::Uuid;
 /// The two tracks a task can run on, chosen by its assignee's department.
 ///
 /// Both end at `shipped`, when the work is out in the world. Design adds
-/// `research` before the work is done and `handoff` after it, when the design
-/// goes to whoever builds it.
-pub const ENG_FLOW: [&str; 4] = ["open", "in_progress", "completed", "shipped"];
-pub const DESIGN_FLOW: [&str; 6] = ["open", "in_progress", "research", "completed", "handoff", "shipped"];
+/// `research` while the work is under way and `handoff` after it, when the
+/// design goes to whoever builds it.
+pub const ENG_FLOW: [&str; 3] = ["open", "in_progress", "shipped"];
+pub const DESIGN_FLOW: [&str; 5] = ["open", "in_progress", "research", "handoff", "shipped"];
+
+/// Work with nothing to ship ends at `completed`, which the app calls Done.
+const ENG_NO_CHANGE: [&str; 3] = ["open", "in_progress", "completed"];
+const DESIGN_NO_CHANGE: [&str; 4] = ["open", "in_progress", "research", "completed"];
 
 /// Reachable from anywhere on either track, and not part of either's order.
 pub const ASIDE: [&str; 2] = ["blocked", "dropped"];
@@ -29,15 +33,12 @@ pub const CATEGORIES: [&str; 5] = ["bug", "feature", "feedback", "question", "ch
 /// fix, an investigation, a question answered: its track ends at `completed`,
 /// with no handoff or ship after it and no evidence asked for.
 pub fn flow_of(department: Option<&str>, needs_change: bool) -> &'static [&'static str] {
-    let full: &'static [&'static str] = match department {
-        Some("design") => &DESIGN_FLOW,
-        _ => &ENG_FLOW,
-    };
-    if needs_change {
-        return full;
+    match (department == Some("design"), needs_change) {
+        (true, true) => &DESIGN_FLOW,
+        (true, false) => &DESIGN_NO_CHANGE,
+        (false, true) => &ENG_FLOW,
+        (false, false) => &ENG_NO_CHANGE,
     }
-    let end = full.iter().position(|s| *s == "completed").expect("both flows have completed");
-    &full[..=end]
 }
 
 /// The state that means "finished" on this track. `done_at` is stamped here
@@ -74,25 +75,24 @@ pub fn statuses_for(department: Option<&str>, needs_change: bool) -> Vec<&'stati
 ///
 /// Membership in a track was never enough — any state was reachable from any
 /// other, so an open task could be shipped past the PR check. The order is
-/// the rule: `completed` only from `in_progress`, `shipped` only from
-/// `completed`, `handoff` only from `in_progress`. Stepping back one is
+/// the rule: the finish only from `in_progress` (or `research` on design),
+/// `shipped` after `handoff` on design. Stepping back one is
 /// always allowed, because work gets reopened. A no-change task has the same
 /// table, cut where its track ends.
 pub fn next_statuses(department: Option<&str>, needs_change: bool, from: &str) -> Vec<&'static str> {
-    let design = department == Some("design");
-    let all: &'static [&'static str] = match (design, from) {
-        (_, "triage") => &["open", "dropped"],
-        (_, "open") => &["in_progress", "blocked", "dropped"],
-        (false, "in_progress") => &["completed", "open", "blocked", "dropped"],
-        (false, "completed") => &["shipped", "in_progress", "blocked", "dropped"],
-        (false, "shipped") => &["in_progress", "blocked", "dropped"],
-        (true, "in_progress") => &["research", "completed", "open", "blocked", "dropped"],
-        (true, "research") => &["completed", "in_progress", "blocked", "dropped"],
-        (true, "completed") => &["handoff", "in_progress", "blocked", "dropped"],
-        (true, "handoff") => &["shipped", "completed", "in_progress", "blocked", "dropped"],
-        (true, "shipped") => &["in_progress", "blocked", "dropped"],
-        (_, "blocked") => &["in_progress", "dropped"],
-        (_, "dropped") => &["open"],
+    let all: &'static [&'static str] = match from {
+        "triage" => &["open", "dropped"],
+        "open" => &["in_progress", "blocked", "dropped"],
+        "in_progress" if department == Some("design") => {
+            &["research", "handoff", "completed", "open", "blocked", "dropped"]
+        }
+        "in_progress" => &["shipped", "completed", "open", "blocked", "dropped"],
+        "research" => &["handoff", "completed", "in_progress", "blocked", "dropped"],
+        "completed" => &["in_progress", "blocked", "dropped"],
+        "handoff" => &["shipped", "in_progress", "blocked", "dropped"],
+        "shipped" => &["in_progress", "blocked", "dropped"],
+        "blocked" => &["in_progress", "dropped"],
+        "dropped" => &["open"],
         // A state this track does not have: finished work left behind by a
         // department change. `open` is the way back onto the track.
         _ => &["open", "blocked", "dropped"],
@@ -110,7 +110,7 @@ pub fn evidence_for(department: Option<&str>, needs_change: bool, to: &str) -> O
     }
     match (department == Some("design"), to) {
         (true, "handoff") => Some(&["figma"]),
-        (false, "completed") => Some(&["pr", "commit"]),
+        (false, "shipped") => Some(&["pr", "commit"]),
         _ => None,
     }
 }
@@ -154,7 +154,8 @@ pub fn tracks_table() -> serde_json::Value {
 /// holder changing department, or "needs a PR" switched. A status the new
 /// track lacks becomes `open` (a design `handoff` given to an engineer is
 /// theirs to start) — except a finished one switched to no-change, which is
-/// simply done: `completed`. The second value says whether that is the new
+/// simply done: `completed`, and a done one that now needs a change, which is
+/// back in progress until it ships. The second value says whether that is the new
 /// track's finish line, so `done_at` is recomputed alongside it.
 pub fn settle(department: Option<&str>, needs_change: bool, status: &str) -> (String, bool) {
     let on = statuses_for(department, needs_change);
@@ -162,6 +163,8 @@ pub fn settle(department: Option<&str>, needs_change: bool, status: &str) -> (St
         status
     } else if !needs_change && matches!(status, "handoff" | "shipped") {
         "completed"
+    } else if needs_change && status == "completed" {
+        "in_progress"
     } else {
         "open"
     };

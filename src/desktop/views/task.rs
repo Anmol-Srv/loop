@@ -766,7 +766,7 @@ fn headline(
         || local.saving
         || local.agent_busy.is_some()
         || local.archiving;
-    let action = primary_move(track, status)
+    let action = primary_move(track, status, moves)
         .filter(|(_, next)| moves.contains(next) && (can_act || anyone_may(next)))
         .filter(|_| !delegated);
 
@@ -1086,7 +1086,7 @@ fn manual_reason(ui: &mut egui::Ui, task: &Value) {
     ui.scope(|ui| {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
         ui.label(
-            RichText::new(format!("Completed manually \u{2014} {reason}"))
+            RichText::new(format!("Finished by hand: {reason}"))
                 .size(text::SMALL)
                 .color(colour::TEXT_MUTED()),
         );
@@ -1301,7 +1301,7 @@ fn rail(
     });
 
     // What finishing means: a PR to ship (or a design to hand off), or no
-    // change at all — then the track ends at Completed and nothing needs a PR.
+    // change at all — then the track ends at Done and nothing needs a PR.
     let needs_change = task.get("needsChange").and_then(Value::as_bool).unwrap_or(true);
     let (yes, no) = match r.track {
         Track::Design => ("Needs handoff", "No design change"),
@@ -1316,7 +1316,7 @@ fn rail(
         let other = if needs_change { ("false".to_owned(), no.to_owned()) } else { ("true".to_owned(), yes.to_owned()) };
         let mut slot: Option<String> = None;
         viz::value_select(ui, current, &[other], &mut slot)
-            .on_hover_text("Without a change, the task ends at Completed: no PR, no ship, and an agent submits with a summary.");
+            .on_hover_text("Without a change, the task ends at Done: no PR, no ship, and an agent submits with a summary.");
         if let Some(v) = slot {
             ask = Some(Ask::Details(json!({ "needsChange": v == "true" })));
         }
@@ -1695,14 +1695,16 @@ impl Track {
 /// Until the table arrives (or from a server that lacks it) every other state
 /// on the track is offered, and the server has the last word.
 ///
-/// A task with no change to deliver ends at completed: no handoff, no ship.
+/// A task with no change to deliver ends at completed (Done): no handoff, no
+/// ship. One that ships never stops there.
 fn legal_moves(table: Option<&Value>, track: Track, needs_change: bool, status: &str) -> Vec<&'static str> {
     let all = track
         .states()
         .iter()
         .copied()
         .filter(|s| *s != status)
-        .filter(|s| needs_change || !matches!(*s, "handoff" | "shipped"));
+        .filter(|s| needs_change || !matches!(*s, "handoff" | "shipped"))
+        .filter(|s| !needs_change || *s != "completed");
     let key = if needs_change { track.key().to_owned() } else { format!("{}NoChange", track.key()) };
     match table.and_then(|t| t.get(key.as_str())) {
         Some(moves) => {
@@ -1720,18 +1722,21 @@ fn legal_moves(table: Option<&Value>, track: Track, needs_change: bool, status: 
 /// The single next step from here, or nothing when the state is terminal.
 ///
 /// Anything else a task could do is in the rail's dropdown; this is only the
-/// move you almost always came to the page to make. Both tracks end at
-/// shipped, so it gets no button — the dropdown is where a reopen lives.
-fn primary_move(track: Track, status: &str) -> Option<(&'static str, &'static str)> {
-    Some(match (track, status) {
-        (_, "open") => ("Start", "in_progress"),
-        (_, "in_progress") | (_, "research") => ("Complete", "completed"),
-        (Track::Eng, "completed") => ("Mark shipped", "shipped"),
-        (Track::Design, "completed") => ("Hand off", "handoff"),
-        (_, "handoff") => ("Mark shipped", "shipped"),
-        (_, "blocked") => ("Resume", "in_progress"),
-        _ => return None,
-    })
+/// move you almost always came to the page to make. Work in progress goes
+/// straight to its finish: shipped, handed off, or done when there is nothing
+/// to ship. The finish gets no button; the dropdown is where a reopen lives.
+fn primary_move(track: Track, status: &str, moves: &[&'static str]) -> Option<(&'static str, &'static str)> {
+    let finish: &[(&'static str, &'static str)] = match track {
+        Track::Design => &[("Hand off", "handoff"), ("Mark done", "completed")],
+        Track::Eng => &[("Mark shipped", "shipped"), ("Mark done", "completed")],
+    };
+    match status {
+        "open" => Some(("Start", "in_progress")),
+        "blocked" => Some(("Resume", "in_progress")),
+        "handoff" => Some(("Mark shipped", "shipped")),
+        "in_progress" | "research" => finish.iter().copied().find(|(_, next)| moves.contains(next)),
+        _ => None,
+    }
 }
 
 /// Shipping is the exception to "only the assignee moves it": whoever put the

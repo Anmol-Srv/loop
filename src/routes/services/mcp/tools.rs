@@ -274,9 +274,9 @@ pub fn agent_tools() -> Vec<ToolDef> {
         tool(
             "task_submit",
             "Submit your task for your owner to approve, asking to move it to a finishing status \
-             (engineering: completed or shipped; design: handoff or completed). Refused until your plan for \
+             (engineering: shipped; design: handoff; work with no change to deliver: completed). Refused until your plan for \
              this hand-off is approved (task_plan). Evidence is checked now: \
-             engineering completed needs a pr or commit attached, design handoff needs a figma link, \
+             engineering shipped needs a pr or commit attached, design handoff needs a figma link, \
              unless you give manualReason.",
             schema(
                 json!({

@@ -104,15 +104,15 @@ SELECT pg_temp.tid(g.i),
   JOIN phase ph ON ph.project_id = pg_temp.pid(g.proj) AND ph.position = 0
   CROSS JOIN LATERAL (
     SELECT st AS status,
-           (dept = 'design' AND st = 'completed') OR (dept = 'eng' AND st = 'shipped') AS terminal
+           st = 'shipped' AS terminal
       FROM (SELECT CASE WHEN g.who IS NULL THEN 'none' WHEN g.who IN (3, 4) THEN 'design' ELSE 'eng' END AS dept) d,
       LATERAL (SELECT CASE d.dept
         -- older work is mostly finished; the newest tenth is in flight
         WHEN 'none'   THEN (ARRAY['open','open','open','dropped'])[1 + g.roll % 4]
-        WHEN 'design' THEN CASE WHEN g.age > 36 AND g.roll < 14 THEN 'completed'
+        WHEN 'design' THEN CASE WHEN g.age > 36 AND g.roll < 14 THEN 'shipped'
                            ELSE (ARRAY['open','in_progress','handoff','open','in_progress','dropped','in_progress'])[1 + g.roll % 7] END
         ELSE               CASE WHEN g.age > 36 AND g.roll < 14 THEN 'shipped'
-                           ELSE (ARRAY['open','in_progress','completed','open','in_progress','dropped','in_progress'])[1 + g.roll % 7] END
+                           ELSE (ARRAY['open','in_progress','blocked','open','in_progress','dropped','in_progress'])[1 + g.roll % 7] END
         END AS st) x
   ) s;
 

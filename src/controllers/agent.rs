@@ -1043,8 +1043,13 @@ pub async fn submit(
     let finishing: &[&str] = match (d.department.as_deref(), d.needs_change) {
         // No change to deliver: done is done.
         (_, false) => &["completed"],
-        (Some("design"), true) => &["completed", "handoff"],
-        _ => &["completed", "shipped"],
+        (Some("design"), true) => &["handoff"],
+        _ => &["shipped"],
+    };
+    // Agents taught the old tracks still say `completed` for "finished".
+    let target = match target {
+        "completed" => finishing[0],
+        other => other,
     };
     if !finishing.contains(&target) {
         return Err(AppError::BadRequest(format!(

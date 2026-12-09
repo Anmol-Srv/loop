@@ -175,7 +175,7 @@ impl Quick {
             Quick::InProgress => "Being worked on now, research included.",
             Quick::Blocked => "Waiting on work that isn\u{2019}t finished yet.",
             Quick::NotStarted => "Open: nobody has started it.",
-            Quick::ToShip => "Completed or handed off, but not out yet.",
+            Quick::ToShip => "Handed off, but not out yet.",
             Quick::DoneWeek => "Reached the end of its track in the last seven days.",
             Quick::WithAgents => "Held by an agent right now.",
         }
@@ -186,7 +186,7 @@ impl Quick {
             Quick::InProgress => matches!(r.bucket, "in_progress" | "research"),
             Quick::Blocked => r.bucket == "blocked",
             Quick::NotStarted => r.bucket == "open",
-            Quick::ToShip => matches!(r.bucket, "completed" | "handoff") && !r.finished,
+            Quick::ToShip => r.bucket == "handoff" && !r.finished,
             Quick::DoneWeek => r.done_days.is_some_and(|d| d < WEEK as i64),
             Quick::WithAgents => r.agent,
         }
@@ -683,7 +683,7 @@ fn members(all: &[Row], rows: &[Value]) -> Vec<Member> {
         let m = &mut by[at];
         match r.bucket {
             "in_progress" | "research" => m.in_progress += 1,
-            "completed" | "handoff" => m.to_ship += 1,
+            "handoff" => m.to_ship += 1,
             "blocked" => m.blocked += 1,
             _ => m.open += 1,
         }

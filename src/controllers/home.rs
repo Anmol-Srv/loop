@@ -72,7 +72,7 @@ pub async fn team_capacity(state: &AppState) -> AppResult<Vec<Capacity>> {
                 count(t.id) FILTER (
                   WHERE t.status IN ('open', 'in_progress', 'blocked')
                 ) AS open,
-                count(t.id) FILTER (WHERE t.status IN ('handoff', 'completed')
+                count(t.id) FILTER (WHERE t.status = 'handoff'
                                       AND t.done_at IS NULL) AS review,
                 count(t.id) FILTER (
                   WHERE t.status NOT IN {resolved}

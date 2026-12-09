@@ -134,7 +134,7 @@ const BOARD_ORDER: [&str; 8] =
 /// Columns the board shows even when empty, so there is somewhere to drop.
 /// Blocked, Research and Handoff (design's alone) and Dropped appear once something is in
 /// them; the card menu's Move to reaches them before that.
-const BOARD_ALWAYS: [&str; 4] = ["open", "in_progress", "completed", "shipped"];
+const BOARD_ALWAYS: [&str; 3] = ["open", "in_progress", "shipped"];
 /// Folded until opened: an ending worth keeping, not worth the room.
 const FOLDED_BY_DEFAULT: [&str; 2] = ["shipped", "dropped"];
 

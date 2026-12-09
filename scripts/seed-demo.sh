@@ -83,7 +83,7 @@ task 1 "The acp CLI"                "$ANMOL"   shipped >/dev/null
 task 2 "Proposals must not mutate"  "$ANMOL"   shipped >/dev/null
 T_MCP=$(task 2 "Scope-filtered MCP tools" "$ANMOL"   shipped)
 task 3 "Claim-lease distribution"   "$ANMOL"   shipped >/dev/null
-task 3 "Run logs"                   "$ANMOL"   completed >/dev/null
+task 3 "Run logs"                   "$ANMOL"   shipped >/dev/null
 
 T_TOKENS=$(task 4 "Design tokens and theme"   "$PRATIK"  handoff)
 task 4 "Home page"                  "$CHINMAY" in_progress >/dev/null

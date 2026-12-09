@@ -179,7 +179,7 @@ fn page<'a>(
 fn task_fixtures(state: &str) -> Fixtures {
     let mut f = base();
     let (target, last) = match state {
-        "in_review" => (json!("completed"), submission()),
+        "in_review" => (json!("shipped"), submission()),
         _ => (Value::Null, question()),
     };
     f.push(("task:one", task(delegate(state), target)));

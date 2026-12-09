@@ -60,7 +60,7 @@ fn task(state: &str, private: bool) -> Value {
         "assigneePersonId": ME, "assigneeName": "Anmol Srivastava", "assigneeEmail": "anmol@airtribe.live",
         "assigneeKind": "person", "createdAt": ago(4000), "updatedAt": ago(10),
         "doneAt": if state == "done" { json!(ago(2)) } else { Value::Null },
-        "delegate": delegate(state), "reviewTarget": if state == "in_review" || state == "done" { json!("completed") } else { Value::Null },
+        "delegate": delegate(state), "reviewTarget": if state == "in_review" || state == "done" { json!("shipped") } else { Value::Null },
         "canSeeAgentPrivate": private,
     })
 }
@@ -460,7 +460,7 @@ fn report_card_reviews() {
 }
 
 #[test]
-fn what_waits_on_you_sits_under_the_title_and_complete_waits_for_the_review() {
+fn what_waits_on_you_sits_under_the_title_and_the_finish_waits_for_the_review() {
     let f = task_fixtures("needs_input", true);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
@@ -472,13 +472,13 @@ fn what_waits_on_you_sits_under_the_title_and_complete_waits_for_the_review() {
         .unwrap()
         .rect();
     assert!(answer.top() < description.top(), "the question is pinned above the description");
-    assert!(!p.has("Complete"), "the agent holds it; its review is how it finishes");
+    assert!(!p.has("Mark shipped"), "the agent holds it; its review is how it finishes");
     drop(p);
 
     let f = task_fixtures("stopped", true);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
-    assert!(p.has("Complete"), "taken back, the move is the owner's again");
+    assert!(p.has("Mark shipped"), "taken back, the move is the owner's again");
 }
 
 #[test]
