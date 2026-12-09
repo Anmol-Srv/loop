@@ -98,8 +98,10 @@ fn stage(shot: &Shot, app: &mut App) {
 /// one, and a render that starts every page closed never shows them.
 fn interact(shot: &Shot, harness: &mut Harness<'_>) {
     const FILED: &str = "Learners cannot submit assignments on the PM cohort";
+    const ASSIGNED: &str = "Wire the new rating fields";
     let first = match shot.name {
-        "inbox" | "inbox-dismiss" | "inbox-snooze" | "inbox-settle" => Some(FILED),
+        "inbox" | "inbox-dismiss" | "inbox-snooze" => Some(FILED),
+        "inbox-settle" => Some(ASSIGNED),
         _ => None,
     };
     if let Some(node) = first.and_then(|l| harness.query_by_label(l)) {

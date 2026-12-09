@@ -332,7 +332,6 @@ fn sidebar(ui: &mut egui::Ui, section: Section, is_admin: bool) -> Option<Sectio
         .resizable(false)
         .frame(
             egui::Frame::new()
-                .fill(colour::CHROME())
                 .inner_margin(egui::Margin::symmetric(space::MD as i8, space::MD as i8)),
         )
         .show(ui, |ui| {
@@ -451,15 +450,10 @@ fn group_header(ui: &mut egui::Ui, caption: &str, trailing: impl FnOnce(&mut egu
 }
 
 fn group_body(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::XS as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            body(ui);
-        });
+    ui.scope(|ui| {
+        ui.set_width(ui.available_width());
+        body(ui);
+    });
     ui.add_space(space::XL);
 }
 
@@ -536,7 +530,7 @@ fn account_section(
     scopes: &[String],
     base_url: &str,
 ) -> bool {
-    c::surface(ui, false, |ui| {
+    ui.scope(|ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::LG;

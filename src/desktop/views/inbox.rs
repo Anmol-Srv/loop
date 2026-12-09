@@ -308,7 +308,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 act = Some(Act::Select(str_at(&rows[i + 1], "taskId").to_owned()));
             } else if up && i > 0 {
                 act = Some(Act::Select(str_at(&rows[i - 1], "taskId").to_owned()));
-            } else if e && view != View::Settled {
+            } else if e && view != View::Settled && !flag(&rows[i], "pending") {
                 act = Some(Act::Settle(str_at(&rows[i], "taskId").to_owned()));
             } else if enter {
                 act = Some(Act::Open(str_at(&rows[i], "taskId").to_owned()));
@@ -471,7 +471,7 @@ fn list_pane(
                     }
                 }
                 _ => {
-                    if viz::menu_item_with(ui, icon::CHECK, "Settle", "E") {
+                    if !flag(r, "pending") && viz::menu_item_with(ui, icon::CHECK, "Settle", "E") {
                         act = Some(Act::Settle(id.to_owned()));
                     }
                     viz::submenu(ui, "Snooze", None, |ui| {
@@ -651,9 +651,10 @@ fn detail_bar(ui: &mut egui::Ui, view: View, r: &Value, snooze_key: bool) -> Opt
                 act = Some(Act::Restore(id.to_owned()));
             }
         } else {
-            if w::keyed(ui, "Settle", "E", w::Emphasis::Ghost, true)
-                .on_hover_text("Clear it from your Inbox until something new happens on it")
-                .clicked()
+            if !flag(r, "pending")
+                && w::keyed(ui, "Settle", "E", w::Emphasis::Ghost, true)
+                    .on_hover_text("Clear it from your Inbox until something new happens on it")
+                    .clicked()
             {
                 act = Some(Act::Settle(id.to_owned()));
             }

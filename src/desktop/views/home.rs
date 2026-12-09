@@ -228,7 +228,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     };
     let rows = t.rows();
 
-    shell::page_title(ui, "Team", "", |_| {});
+    let mut new_task = false;
+    shell::page_title(ui, "Team", "", |ui| {
+        if viewer.can_write {
+            new_task = super::new_task::button(ui);
+        }
+    });
 
     if let Some(err) = &error {
         if w::error_retry(ui, err) {
@@ -244,10 +249,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let mut scroll_to_table = false;
-    if let Some(q) = figures(ui, &d, state.quick) {
-        state.quick = if state.quick == Some(q) { None } else { Some(q) };
-        scroll_to_table = state.quick.is_some();
-    }
 
     // ---- what a lead opens this page for: the list of things going wrong
     let mut go: Option<Target> = None;
@@ -291,19 +292,17 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     let filtered = state != State::default();
-    let mut new_task = false;
     if scroll_to_table {
         ui.scroll_to_cursor(Some(Align::TOP));
     }
     shell::section_count_with(ui, "Tasks", shown.len(), |ui| {
-        if viewer.can_write {
-            new_task = super::new_task::button(ui);
-            ui.add_space(space::SM);
-        }
         if filtered {
             w::caption(ui, &format!("filtered from {}", t.live));
         }
     });
+    if let Some(q) = figures(ui, &d, state.quick) {
+        state.quick = if state.quick == Some(q) { None } else { Some(q) };
+    }
     filter_bar(ui, &mut state, &d.filter_departments, &d.filter_projects);
     ui.ctx().data_mut(|d| d.insert_temp(filters_id, state));
 
@@ -753,71 +752,20 @@ fn this_week(ui: &mut egui::Ui, d: &Derived, rows: &[Value]) -> (Option<String>,
     shell::section_count_with(ui, "Finished this week", d.completed.total, |ui| {
         w::caption(ui, &d.completed.delta);
     });
-    ui.scope(|ui| {
-        let width = ui.available_width();
-        let chart_w = if width >= 760.0 { width * 0.48 } else { width };
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(chart_w, 170.0), Layout::top_down(Align::Min), |ui| {
-                week_chart(ui, &d.completed.buckets);
-            });
-            if width < 760.0 {
-                return;
-            }
-            ui.add_space(space::XL);
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                if d.finished.is_empty() {
-                    w::muted(ui, "Nothing finished in the last seven days yet.");
-                    return;
-                }
-                for &i in d.finished.iter().take(5) {
-                    let t = &rows[d.all[i].at];
-                    if finished_row(ui, t) {
-                        open = str_at(t, "id").map(str::to_owned);
-                    }
-                }
-                if d.finished.len() > 5 && w::link(ui, &format!("Show all {}", d.finished.len())).clicked() {
-                    all = true;
-                }
-            });
-        });
-    });
-    (open, all)
-}
-
-/// Seven columns, today last: the count over each bar and the day under it.
-fn week_chart(ui: &mut egui::Ui, buckets: &[f32]) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 150.0), egui::Sense::hover());
-    let n = buckets.len().max(1) as f32;
-    let gap = space::MD;
-    let bar_w = ((rect.width() - gap * (n - 1.0)) / n).min(48.0);
-    let span = bar_w * n + gap * (n - 1.0);
-    let left = rect.left() + (rect.width() - span) / 2.0;
-    let label_h = text::SMALL + space::XS;
-    let value_h = text::SMALL + space::XS;
-    let plot_top = rect.top() + value_h;
-    let plot_bottom = rect.bottom() - label_h;
-    let peak = buckets.iter().cloned().fold(1.0_f32, f32::max);
-    let today = Local::now().date_naive();
-    let p = ui.painter();
-    p.hline(rect.x_range(), plot_bottom, egui::Stroke::new(1.0, colour::LINE()));
-    for (k, v) in buckets.iter().enumerate() {
-        let x = left + k as f32 * (bar_w + gap);
-        let is_today = k + 1 == buckets.len();
-        let h = if *v > 0.0 { (v / peak * (plot_bottom - plot_top)).max(4.0) } else { 0.0 };
-        if h > 0.0 {
-            let bar = egui::Rect::from_min_max(egui::pos2(x, plot_bottom - h), egui::pos2(x + bar_w, plot_bottom));
-            p.rect_filled(bar, 4.0, colour::INFO());
-            p.text(egui::pos2(x + bar_w / 2.0, bar.top() - 2.0), egui::Align2::CENTER_BOTTOM, format!("{}", *v as i64),
-                egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT());
-        }
-        let day = today - chrono::Duration::days((buckets.len() - 1 - k) as i64);
-        let name = if is_today { "Today".to_owned() } else { day.format("%a").to_string() };
-        p.text(egui::pos2(x + bar_w / 2.0, plot_bottom + space::XS), egui::Align2::CENTER_TOP, name,
-            egui::FontId::proportional(text::CAPTION),
-            if is_today { colour::TEXT() } else { colour::TEXT_MUTED() });
+    if d.finished.is_empty() {
+        w::muted(ui, "Nothing finished in the last seven days yet.");
+        return (open, all);
     }
+    for &i in d.finished.iter().take(5) {
+        let t = &rows[d.all[i].at];
+        if finished_row(ui, t) {
+            open = str_at(t, "id").map(str::to_owned);
+        }
+    }
+    if d.finished.len() > 5 && w::link(ui, &format!("Show all {}", d.finished.len())).clicked() {
+        all = true;
+    }
+    (open, all)
 }
 
 /// A finished task: its end state, the title, who, when. The row opens it.
@@ -915,7 +863,6 @@ fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String,
 /// Design ends at completed and engineering at shipped; the stamp knows. The delta
 /// compares the same measure over the previous week.
 struct CompletedFigures {
-    buckets: Vec<f32>,
     total: usize,
     delta: String,
 }
@@ -947,7 +894,7 @@ fn completed_figures(rows: &[&Value]) -> CompletedFigures {
         d => format!("{d} vs prev"),
     };
 
-    CompletedFigures { buckets, total, delta }
+    CompletedFigures { total, delta }
 }
 
 // ---------------------------------------------------------------- filter bar

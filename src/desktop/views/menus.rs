@@ -586,7 +586,7 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
             go = if delete {
                 w::danger(ui, "Delete task", true)
             } else {
-                w::primary(ui, "Archive", true)
+                w::danger(ui, "Archive", true)
             }
             .clicked();
             close = w::ghost(ui, "Cancel").clicked();
@@ -629,7 +629,7 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         ui.add_space(space::XL);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
-            go |= w::primary(ui, "Dismiss", true).clicked();
+            go |= w::danger(ui, "Dismiss", true).clicked();
             close = w::ghost(ui, "Cancel").clicked();
         });
     });

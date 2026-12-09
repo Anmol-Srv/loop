@@ -403,6 +403,16 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             let requests: &mut Vec<Request> = &mut requests;
             if part == shell::Part::Header {
                 headline(ui, head, page, can_write, patching, requests, &mut ask);
+                if !form_open {
+                    shell::toolbar_trailing(ui, |ui| {
+                        let r = w::primary(ui, "Add task", can_write);
+                        if !can_write {
+                            r.on_disabled_hover_text("Needs write access.");
+                        } else if r.clicked() {
+                            start_add = true;
+                        }
+                    });
+                }
                 // Under the title, where the task page says it: the edit that
                 // prompted it is usually right here.
                 if let Some(err) = &patch_error {
@@ -450,19 +460,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             shell::divider(ui);
             let finished = tasks.iter().filter(|t| is_finished(t)).count();
             let counts = [tasks.len() - finished, finished, tasks.len()];
-            // The button lives in the heading's trailing slot rather than under
-            // the table: the thing you add to is named right there.
-            shell::section_count_with(ui, "Tasks", tasks.len(), |ui| {
-                // While the form is open the button would only re-open it.
-                if !form_open {
-                    let r = w::primary(ui, "Add task", can_write);
-                    if !can_write {
-                        r.on_disabled_hover_text("Needs write access.");
-                    } else if r.clicked() {
-                        start_add = true;
-                    }
-                }
-            });
+            shell::section_count_with(ui, "Tasks", tasks.len(), |_| {});
             // The archived toggle sits at the tabs' far end: it swaps the
             // list the tabs slice rather than being a fourth slice of it.
             ui.horizontal(|ui| {
@@ -1900,7 +1898,7 @@ fn confirm(ui: &mut egui::Ui, ask: &mut Ask) -> (bool, bool) {
             }
             r.clicked()
         } else {
-            w::primary(ui, "Archive", true).clicked()
+            w::danger(ui, "Archive", true).clicked()
         };
         close = w::ghost(ui, "Cancel").clicked();
     });
