@@ -306,6 +306,20 @@ fn renders() {
         p.harness.get_all_by_label("Status").last().unwrap().hover();
         p.steps(4);
         save(&mut p, "bulk-menu", label);
+        p.harness.key_press(egui::Key::Escape);
+        p.steps(3);
+        p.item("Priority").unwrap().click();
+        p.steps(3);
+        p.item("P0").unwrap().click();
+        p.steps(1);
+        for n in 0..2 {
+            let mut t = task(n, if n == 0 { TITLE } else { "Saved cards on the sheet" }, if n == 0 { "in_progress" } else { "open" });
+            t["priority"] = json!(0);
+            let id = t["id"].as_str().unwrap().to_owned();
+            p.app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().seed(&format!("bulk:task:{id}"), t);
+        }
+        p.steps(4);
+        save(&mut p, "bulk-toast", label);
         drop(p);
 
         let app = RefCell::new(None);
@@ -367,4 +381,43 @@ fn ticked_rows_share_one_bar_and_one_menu() {
     p.harness.key_press(egui::Key::Escape);
     p.steps(3);
     assert!(!p.has("2 selected"), "Esc clears the selection");
+}
+
+#[test]
+fn archiving_a_task_an_agent_holds_asks_to_take_it_back_first() {
+    let mut held = task(0, TITLE, "in_progress");
+    held["delegate"] = json!({"id": "99999999-0000-0000-0000-000000000001", "name": "Hermes", "state": "working"});
+    let free = task(1, "Saved cards on the sheet", "open");
+    let mut f = fixtures(true);
+    f.retain(|(k, _)| k != "mytasks:mine");
+    f.push(("mytasks:mine".into(), json!([held.clone(), free.clone()])));
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::MyTasks, None, None, 1440.0, false);
+    for n in 0..2 {
+        p.harness.get_all_by_label("Select").nth(n).unwrap().click();
+        p.steps(3);
+    }
+    p.item("Archive").unwrap().click();
+    p.steps(3);
+    let ask = format!("Take \u{201c}{TITLE}\u{201d} back from Hermes and archive it?");
+    assert!(p.has(&ask));
+    p.item("Take back and archive").unwrap().click();
+    p.steps(1);
+
+    let seed = |p: &mut Page<'_>, t: &Value| {
+        let id = t["id"].as_str().unwrap().to_owned();
+        p.app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().seed(&format!("bulk:task:{id}"), t.clone());
+    };
+    let mut back = held.clone();
+    back["delegate"] = Value::Null;
+    seed(&mut p, &back);
+    let mut gone = free.clone();
+    gone["archivedAt"] = json!(ago(0));
+    seed(&mut p, &gone);
+    p.steps(1);
+    assert!(!p.has(&ask));
+    back["archivedAt"] = json!(ago(0));
+    seed(&mut p, &back);
+    p.steps(1);
+    assert!(p.harness.query_by_label_contains("Archived 2 tasks.").is_some(), "taken back, then archived with the other");
 }

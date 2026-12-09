@@ -987,6 +987,32 @@ fn lasts(p: &Popup) -> f64 {
 }
 
 const POPUP_W: f32 = 340.0;
+const POPUP_ROW: f32 = 22.0;
+const POPUP_ICON: f32 = 20.0;
+
+fn popup_action_font() -> egui::FontId {
+    egui::FontId::new(text::SMALL, egui::FontFamily::Name(super::theme::SEMIBOLD.into()))
+}
+
+fn popup_action_w(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_owned(), popup_action_font(), colour::TEXT()).size().x + space::SM * 2.0
+}
+
+fn popup_action(ui: &mut Ui, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(popup_action_w(ui, label), POPUP_ROW), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hot = response.hovered() || response.has_focus();
+    let p = ui.painter();
+    p.rect(
+        rect,
+        radius::SM,
+        if hot { colour::SURFACE_HOVER() } else { colour::TRANSPARENT() },
+        egui::Stroke::new(1.0, colour::LINE_STRONG()),
+        egui::StrokeKind::Inside,
+    );
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, label, popup_action_font(), if hot { colour::TEXT() } else { colour::TEXT_2() });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 
 /// Draw the stack. Once a frame, from the shell.
 pub fn toasts(ctx: &egui::Context) {
@@ -1032,15 +1058,21 @@ pub fn toasts(ctx: &egui::Context) {
                     .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(90) })
                     .inner_margin(egui::Margin::symmetric(space::MD as i8, space::SM as i8))
                     .show(ui, |ui| {
-                        ui.set_width(POPUP_W - space::MD * 2.0);
+                        let inner = POPUP_W - space::MD * 2.0;
+                        ui.set_width(inner);
+                        let actions: Vec<&str> =
+                            p.action.iter().map(|(l, _)| l.as_str()).chain(p.undo.as_ref().map(|_| "Undo")).collect();
+                        let pills_w: f32 = actions.iter().map(|l| popup_action_w(ui, l) + space::XS).sum();
+                        let actions_w = pills_w + POPUP_ROW;
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = space::SM;
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 13.0, accent.gamma_multiply(0.16));
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(text::BODY), accent);
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(POPUP_ICON, POPUP_ROW), Sense::hover());
+                            ui.painter().circle_filled(r.center(), POPUP_ICON / 2.0, accent.gamma_multiply(0.16));
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(text::SMALL), accent);
                             ui.vertical(|ui| {
-                                ui.set_width(POPUP_W - space::MD * 2.0 - 26.0 - space::SM * 2.0 - 18.0);
+                                ui.set_width(inner - POPUP_ICON - actions_w - space::SM * 2.0);
                                 ui.spacing_mut().item_spacing.y = space::XXS;
+                                ui.add_space((POPUP_ROW - text::SMALL * 1.35) / 2.0);
                                 ui.add(egui::Label::new(
                                     RichText::new(&p.title).size(text::SMALL).family(egui::FontFamily::Name(super::theme::SEMIBOLD.into())).color(colour::TEXT()),
                                 ).wrap());
@@ -1048,24 +1080,29 @@ pub fn toasts(ctx: &egui::Context) {
                                     let short: String = d.chars().take(140).collect();
                                     ui.add(egui::Label::new(RichText::new(short).size(text::CAPTION).color(colour::TEXT_MUTED())).wrap());
                                 }
-                                if let Some((label, task)) = &p.action {
-                                    if link(ui, label).clicked() {
-                                        open = Some(task.clone());
-                                        close = Some(*id);
-                                    }
+                            });
+                            ui.allocate_ui_with_layout(Vec2::new(actions_w, POPUP_ROW), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = space::XS;
+                                let (xr, x) = ui.allocate_exact_size(Vec2::splat(POPUP_ROW), Sense::click());
+                                x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
+                                let ink = if x.hovered() { colour::TEXT_2() } else { colour::TEXT_FAINT() };
+                                ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, egui_phosphor::regular::X, egui::FontId::proportional(text::CAPTION), ink);
+                                if x.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    close = Some(*id);
                                 }
                                 if let Some(token) = &p.undo {
-                                    if icon_button(ui, egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Undo", Emphasis::Link, true).clicked() {
+                                    if popup_action(ui, "Undo").clicked() {
                                         undo = Some(token.clone());
                                         close = Some(*id);
                                     }
                                 }
+                                if let Some((label, task)) = &p.action {
+                                    if popup_action(ui, label).clicked() {
+                                        open = Some(task.clone());
+                                        close = Some(*id);
+                                    }
+                                }
                             });
-                            let x = ui.add(egui::Button::new(RichText::new(egui_phosphor::regular::X).size(text::CAPTION).color(colour::TEXT_FAINT())).frame(false));
-                            x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
-                            if x.clicked() {
-                                close = Some(*id);
-                            }
                         });
                     });
             });
