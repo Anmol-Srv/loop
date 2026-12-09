@@ -439,6 +439,22 @@ fn one_composer_switches_between_the_team_and_the_agent() {
 }
 
 #[test]
+fn resources_have_one_add_menu_and_images_are_compact_cards() {
+    let mut f = task_fixtures("working", true);
+    for (key, value) in f.iter_mut() {
+        if *key == "task:one" {
+            value["files"] = json!([{"id": "f1", "name": "shot.png", "mime": "image/png", "size": 2048,
+                "addedBy": "Anmol Rao", "addedById": "x", "createdAt": ago(5)}]);
+        }
+    }
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(p.has("Open image shot.png"), "an image is a card like a link");
+    assert!(p.has("Add"));
+    assert!(!p.has("Upload file") && !p.has("+ Add link"));
+}
+
+#[test]
 fn the_main_button_is_the_next_step() {
     let f = task_fixtures("needs_input", true);
     let app = RefCell::new(None);

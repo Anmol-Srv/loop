@@ -676,6 +676,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             start_move(net, task_id, &status, next, local);
         }
         Some(Ask::NewLabel(body)) => net.post(NEW_LABEL_KEY, "/api/user/labels", body),
+        Some(Ask::AddFile) => pick_files(ui.ctx(), local),
         Some(Ask::Logs) => local.session.logs_open = !local.session.logs_open,
         Some(Ask::AddLink) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
         Some(Ask::Details(mut body)) => {
@@ -1257,6 +1258,7 @@ enum Ask {
     Details(Value),
     NewLabel(Value),
     AddLink,
+    AddFile,
     Logs,
 }
 
@@ -1579,10 +1581,10 @@ fn rail(
     });
 
     if r.no_resources && r.can_write {
-        shell::property(ui, "Resources", |ui| {
-            if w::link(ui, "+ Add link").on_hover_text("Or drop files on the page").clicked() {
-                ask = Some(Ask::AddLink);
-            }
+        shell::property(ui, "Resources", |ui| match add_menu(ui) {
+            Some(Add::Link) => ask = Some(Ask::AddLink),
+            Some(Add::File) => ask = Some(Ask::AddFile),
+            None => {}
         });
     }
 
@@ -2040,30 +2042,16 @@ fn resources(
         return;
     }
 
-    let mut add = false;
-    let mut pick = false;
+    let mut added = None;
     shell::section_count_with(ui, "Resources", links.len() + files.len(), |ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
         if can_write {
-            if w::ghost(ui, "Upload file").on_hover_text("Screenshots, PDFs or .md files \u{2014} or drop them on the page").clicked() {
-                pick = true;
-            }
-            if w::ghost(ui, "+ Add link").clicked() {
-                add = true;
-            }
+            added = add_menu(ui);
         }
     });
-    if add {
-        local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link]));
-    }
-    if pick {
-        if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Attach files")
-            .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
-            .pick_files()
-        {
-            local.intake.spawn(ui.ctx(), move |ctx| upload_bodies(ctx, &paths));
-        }
+    match added {
+        Some(Add::Link) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
+        Some(Add::File) => pick_files(ui.ctx(), local),
+        None => {}
     }
     prompt_panel(ui, net, task_id, local);
 
@@ -2091,15 +2079,9 @@ fn resources(
         return;
     }
     if links.is_empty() && files.is_empty() && going_up.is_empty() && unseen == 0 {
-        let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        w::caption(
-            ui,
-            if dragging {
-                "Drop to attach."
-            } else {
-                "Nothing yet \u{2014} link the PR, Figma or doc, or drop screenshots and .md files here for the agent."
-            },
-        );
+        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+            w::caption(ui, "Drop to attach.");
+        }
         return;
     }
 
@@ -2115,32 +2097,20 @@ fn resources(
         let (images, docs): (Vec<&Value>, Vec<&Value>) =
             files.iter().partition(|f| str_of(f, "mime").is_some_and(|m| m.starts_with("image/")));
         let may_remove = |f: &Value| can_write && (admin || str_of(f, "addedById") == Some(me));
-        if !images.is_empty() || !going_up.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::SM);
-                for f in &images {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        super::triage::thumbnail(ui, net, f);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = space::XS;
-                            faint(ui, &file_caption(f));
-                            if may_remove(f) && w::link(ui, "Remove").clicked() {
-                                drop_file = str_of(f, "id").map(str::to_owned);
-                            }
-                        });
-                    });
-                }
-                for (name, tex) in &going_up {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        ui.multiply_opacity(0.55);
-                        preview(ui, tex, super::triage::THUMB, name);
-                        faint(ui, "Uploading\u{2026}");
-                    });
-                }
+        for f in &images {
+            if let Some(id) = image_tile(ui, net, f, may_remove(f)) {
+                drop_file = Some(id);
+            }
+            ui.add_space(space::XS);
+        }
+        for (name, tex) in &going_up {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.55);
+                file_tile(ui, name, "Uploading\u{2026}", format!("Uploading {name}"), false, false, |ui, well| {
+                    paint_texture(ui, tex, well);
+                });
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::XS);
         }
         for f in &docs {
             if let Some(id) = doc_tile(ui, net, f, may_remove(f)) {
@@ -2165,6 +2135,37 @@ fn resources(
         net.invalidate(REMOVE_KEY);
         net.send(REMOVE_KEY, reqwest::Method::DELETE, &format!("/api/user/files/{id}"), Value::Null);
         local.removing = true;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Add {
+    Link,
+    File,
+}
+
+fn add_menu(ui: &mut egui::Ui) -> Option<Add> {
+    let response = w::icon_button(ui, egui_phosphor::regular::PLUS, "Add", w::Emphasis::Ghost, true)
+        .on_hover_text("A PR, Figma or doc link, or screenshots, PDFs and .md files \u{2014} files can also be dropped on the page");
+    let mut chosen = None;
+    viz::click_menu(&response, |ui| {
+        if viz::menu_item(ui, "Link\u{2026}", false, None) {
+            chosen = Some(Add::Link);
+        }
+        if viz::menu_item(ui, "File\u{2026}", false, None) {
+            chosen = Some(Add::File);
+        }
+    });
+    chosen
+}
+
+fn pick_files(ctx: &egui::Context, local: &mut Local) {
+    if let Some(paths) = rfd::FileDialog::new()
+        .set_title("Attach files")
+        .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
+        .pick_files()
+    {
+        local.intake.spawn(ctx, move |ctx| upload_bodies(ctx, &paths));
     }
 }
 
@@ -2323,38 +2324,60 @@ fn link_tile(ui: &mut egui::Ui, row: &Value, width: f32, can_write: bool, confir
     removed
 }
 
-/// A file that is not an image — a markdown doc, a PDF — as a tile. A doc
-/// opens in the app, read as markdown; anything else opens with the Mac's
-/// own viewer. Returns the id to remove when Remove is clicked.
-fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
-    let id = str_of(f, "id").unwrap_or_default().to_owned();
-    let name = str_of(f, "name").unwrap_or("file");
-    let mime = str_of(f, "mime").unwrap_or_default();
-    let readable = mime.starts_with("text/");
+fn paint_texture(ui: &egui::Ui, tex: &egui::TextureHandle, well: egui::Rect) {
+    let natural = tex.size_vec2();
+    let shown = natural * (well.width() / natural.x).min(well.height() / natural.y).min(1.0);
+    egui::Image::new((tex.id(), shown))
+        .corner_radius(radius::SM)
+        .paint_at(ui, egui::Rect::from_center_size(well.center(), shown));
+}
+
+fn file_tile(
+    ui: &mut egui::Ui,
+    name: &str,
+    sub: &str,
+    label: String,
+    may_remove: bool,
+    clickable: bool,
+    paint_well: impl FnOnce(&egui::Ui, egui::Rect),
+) -> (egui::Response, bool) {
     let width = ui.available_width().min(PROSE_W + 160.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, TILE_H), egui::Sense::click());
-    let response = motion::operable(ui, response, radius::MD as f32);
-    let hot = response.hovered() || response.has_focus();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, TILE_H),
+        if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let response = if clickable { motion::operable(ui, response, radius::MD as f32) } else { response };
+    let hot = clickable && (response.hovered() || response.has_focus());
     let p = ui.painter().clone();
     p.rect_filled(rect, radius::MD as f32, if hot { colour::SURFACE_HOVER() } else { colour::SURFACE() });
     p.rect_stroke(rect, radius::MD as f32, egui::Stroke::new(1.0, if hot { colour::LINE_STRONG() } else { colour::LINE() }), egui::StrokeKind::Inside);
     let well = egui::Rect::from_center_size(egui::pos2(rect.left() + space::MD + 16.0, rect.center().y), egui::Vec2::splat(32.0));
-    p.rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
-    crate::desktop::design::glyph::evidence(&p, well.center(), 18.0, "doc", colour::TEXT_2());
+    paint_well(ui, well);
 
-    let mut removed = None;
+    let mut removed = false;
     let right_w = if may_remove { REMOVE_W } else { 0.0 };
     if may_remove {
         let slot = egui::Rect::from_min_max(egui::pos2(rect.right() - right_w - space::SM, rect.top()), egui::pos2(rect.right() - space::SM, rect.bottom()));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if remove_x(&mut child).clicked() {
-            removed = Some(id.clone());
-        }
+        removed = remove_x(&mut child).clicked();
     }
     let text_left = well.right() + space::MD;
     let text_w = (rect.right() - right_w - space::MD - text_left).max(0.0);
     let title_g = w::truncated(ui, name, egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT(), text_w);
-    let mut sub = if mime == "text/markdown" { "Markdown".to_owned() } else if mime == "application/pdf" { "PDF".to_owned() } else { "Text".to_owned() };
+    let sub_g = w::truncated(ui, sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
+    let total = title_g.size().y + space::XXS + sub_g.size().y;
+    let top = rect.center().y - total / 2.0;
+    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
+    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, clickable, &label));
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (response, removed)
+}
+
+fn file_sub(f: &Value, kind: &str) -> String {
+    let mut sub = kind.to_owned();
     if let Some(size) = f.get("size").and_then(Value::as_i64) {
         sub += &format!(" \u{00B7} {}", super::triage::file_size(size));
     }
@@ -2362,21 +2385,45 @@ fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, ma
     if !caption.is_empty() {
         sub += &format!(" \u{00B7} {caption}");
     }
-    let sub_g = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
-    let total = title_g.size().y + space::XXS + sub_g.size().y;
-    let top = rect.center().y - total / 2.0;
-    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
-    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Open {name}")));
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    sub
+}
+
+fn image_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("image");
+    super::triage::want(net, &id);
+    let tex = super::triage::texture(ui.ctx(), net, &id);
+    let sub = file_sub(f, "Image");
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open image {name}"), may_remove, true, |ui, well| match &tex {
+        Some(Ok(t)) => paint_texture(ui, t, well),
+        _ => {
+            ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+            crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+        }
+    });
+    if response.clicked() && !removed && !id.is_empty() {
+        super::triage::open_lightbox(ui.ctx(), &id, name);
     }
-    if response.clicked() && removed.is_none() && !id.is_empty() {
+    removed.then_some(id)
+}
+
+fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("file");
+    let mime = str_of(f, "mime").unwrap_or_default();
+    let readable = mime.starts_with("text/");
+    let kind = if mime == "text/markdown" { "Markdown" } else if mime == "application/pdf" { "PDF" } else { "Text" };
+    let sub = file_sub(f, kind);
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open {name}"), may_remove, true, |ui, well| {
+        ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+        crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+    });
+    if response.clicked() && !removed && !id.is_empty() {
         super::triage::want(net, &id);
         let key = if readable { DOC_VIEW } else { "source:opening" };
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(key), (id.clone(), name.to_owned())));
     }
-    removed
+    removed.then_some(id)
 }
 
 const DOC_VIEW: &str = "task:doc-view";
