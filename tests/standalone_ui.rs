@@ -188,7 +188,7 @@ fn new_task_from_my_tasks_creates_and_closes() {
     p.button("New task");
     assert!(p.dialog_open());
     // Assigned to me and P2 until changed; no project is the default.
-    assert!(p.has("Anmol Srivastava \u{00B7} backend"));
+    assert!(p.has("Anmol Srivastava \u{00B7} Backend"));
     assert!(p.has("P2 Normal") || p.has("P2"));
     assert!(p.has("No category") && p.has("No project"));
 

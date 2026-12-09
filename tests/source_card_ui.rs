@@ -254,11 +254,12 @@ fn the_message_is_rendered_from_mrkdwn() {
     let f = task_page(BUG, true);
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::MyTasks, Some(BUG), (1440.0, 1600.0), false);
-    // One label per paragraph, its accessible name the text without markup.
-    assert!(p.has(
-        "Checkout is failing for anyone paying with a saved card \u{2014} it spins, then says payment method invalid.\n\
-         Started this morning, see the incident and ask @someone."
-    ), "bold, code, a labelled link and an unresolved mention");
+    // One label per line, its accessible name the text without markup.
+    assert!(
+        p.has("Checkout is failing for anyone paying with a saved card \u{2014} it spins, then says payment method invalid.")
+            && p.has("Started this morning, see the incident and ask @someone."),
+        "bold, code, a labelled link and an unresolved mention"
+    );
     assert!(
         p.has("new cards go through") && p.has("only saved cards fail"),
         "bullets"
@@ -438,3 +439,4 @@ fn renders() {
         save(&mut p, "my-tasks-labels", label);
     }
 }
+

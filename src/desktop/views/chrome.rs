@@ -6,6 +6,7 @@
 use egui_phosphor::regular as icon;
 use serde_json::Value;
 
+use crate::desktop::design::cards::sentence;
 use crate::desktop::design::{avatar, colour, motion, radius, shell, size, space, text, theme, viz, widgets as w};
 use crate::desktop::{views, App, Tab};
 
@@ -64,7 +65,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let work = vec![
         shell::NavItem::new(icon::TRAY, "Inbox", in_view(views::inbox::View::Inbox))
             .count(shown(inbox.inbox))
-            .badge(inbox.waiting),
+            .badge(if inbox.waiting > 0 { inbox.inbox.max(inbox.waiting) } else { 0 }),
         shell::NavItem::new(icon::LIST_CHECKS, "My work", sel(Tab::MyTasks)).count(shown(mine_open.max(0) as usize)),
         shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(shown(views::todo::open_count())),
     ];
@@ -225,6 +226,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if let Some(task) = w::take_popup_open(ui.ctx()) {
         views::agents::close();
         app.task = Some(task);
+    }
+    if let (Some(id), Some(net)) = (w::take_popup_undo(ui.ctx()), app.net.as_mut()) {
+        views::inbox::undo(net, id);
     }
 
     if app.tab == Tab::Inbox && app.task.is_none() {
@@ -412,11 +416,6 @@ fn account_header(ui: &mut egui::Ui, who: &Who<'_>) {
     ui.add_space(space::XS);
 }
 
-/// Roles are stored lower case ("admin"); the footer reads as a caption.
-fn sentence(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
 
 // ------------------------------------------------------------------ workspaces
 

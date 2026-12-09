@@ -551,7 +551,7 @@ fn account_section(
                             .color(colour::TEXT()),
                     );
                     if !role.is_empty() {
-                        c::chip(ui, &sentence(role), c::Tone::Neutral, false);
+                        c::chip(ui, &c::sentence(role), c::Tone::Neutral, false);
                     }
                 });
                 ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
@@ -565,7 +565,7 @@ fn account_section(
             if department.is_empty() {
                 w::muted(ui, "None");
             } else {
-                c::discipline(ui, &sentence(department));
+                c::discipline(ui, department);
             }
         });
         row(ui, "Server", "", true, |ui| {
@@ -578,7 +578,7 @@ fn account_section(
                     w::muted(ui, "None");
                 }
                 for scope in scopes {
-                    c::chip(ui, &sentence(scope), c::Tone::Quiet, false);
+                    c::chip(ui, &c::sentence(scope), c::Tone::Quiet, false);
                 }
             });
         });
@@ -605,10 +605,6 @@ fn account_section(
     sign_out
 }
 
-fn sentence(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
 
 // --------------------------------------------------------------- appearance
 
@@ -972,17 +968,7 @@ fn settle(net: &mut Net, s: &mut State) {
 /// which is a label's wording and private to `tag_picker`; this is a folder's.
 fn confirm_remove(ctx: &egui::Context, id: egui::Id, title: &str, body: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = w::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 RichText::new(title)
                     .size(text::CARD)
@@ -1121,7 +1107,7 @@ fn member_add_form(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
                 w::caption(ui, "Department");
                 ui.add_space(space::XXS);
                 let options: Vec<(String, String)> =
-                    MEMBER_DEPARTMENTS.iter().map(|d| (d.to_string(), sentence(d))).collect();
+                    MEMBER_DEPARTMENTS.iter().map(|d| (d.to_string(), c::sentence(d))).collect();
                 viz::select(ui, "Department", &options, &mut s.members.department);
             });
             ui.add_space(space::MD);
@@ -1129,7 +1115,7 @@ fn member_add_form(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
                 w::caption(ui, "Role");
                 ui.add_space(space::XXS);
                 let options: Vec<(String, String)> =
-                    MEMBER_ROLES.iter().map(|r| (r.to_string(), sentence(r))).collect();
+                    MEMBER_ROLES.iter().map(|r| (r.to_string(), c::sentence(r))).collect();
                 viz::select(ui, "Role", &options, &mut s.members.role);
             });
         });
@@ -1199,9 +1185,9 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let dept_options: Vec<(String, String)> = MEMBER_DEPARTMENTS
                 .iter()
                 .filter(|d| **d != department)
-                .map(|d| (d.to_string(), sentence(d)))
+                .map(|d| (d.to_string(), c::sentence(d)))
                 .collect();
-            viz::value_select(ui, &sentence(department), &dept_options, &mut dept_slot);
+            viz::value_select(ui, &c::sentence(department), &dept_options, &mut dept_slot);
             if let Some(next) = dept_slot {
                 s.members.busy = true;
                 s.members.action = Some(MemberAction::Patch);
@@ -1214,9 +1200,9 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let role_options: Vec<(String, String)> = MEMBER_ROLES
                 .iter()
                 .filter(|r| **r != role)
-                .map(|r| (r.to_string(), sentence(r)))
+                .map(|r| (r.to_string(), c::sentence(r)))
                 .collect();
-            viz::value_select(ui, &sentence(role), &role_options, &mut role_slot);
+            viz::value_select(ui, &c::sentence(role), &role_options, &mut role_slot);
             if let Some(next) = role_slot {
                 s.members.busy = true;
                 s.members.action = Some(MemberAction::Patch);
@@ -1342,17 +1328,7 @@ fn install_command(base_url: &str) -> String {
 /// on the team, not a row they can re-add in a click.
 fn confirm_revoke(ctx: &egui::Context, id: egui::Id, name: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = w::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 RichText::new(format!("Remove {name}\u{2019}s access?"))
                     .size(text::CARD)

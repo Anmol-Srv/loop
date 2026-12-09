@@ -472,7 +472,7 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
             });
             f
         },
-        filter_departments: departments.iter().map(|d| ((*d).to_owned(), (*d).to_owned())).collect(),
+        filter_departments: departments.iter().map(|d| ((*d).to_owned(), c::sentence(d))).collect(),
         filter_projects: projects
             .iter()
             .filter_map(|p| Some((str_at(p, "id")?.to_owned(), str_at(p, "name")?.to_owned())))

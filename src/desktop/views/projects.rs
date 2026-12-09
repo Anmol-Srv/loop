@@ -729,7 +729,7 @@ pub(super) fn person_option(p: &Value) -> (String, String) {
     let label = if department.is_empty() {
         str_at(p, "name").to_string()
     } else {
-        format!("{} \u{00B7} {department}", str_at(p, "name"))
+        format!("{} \u{00B7} {}", str_at(p, "name"), c::sentence(department))
     };
     (str_at(p, "id").to_string(), label)
 }

@@ -497,7 +497,8 @@ fn hand_off_from_the_menu_asks_for_the_brief_first() {
     assert!(p.loading("tasks:action"), "sent from the dialog");
     p.seed("tasks:action", json!({}));
     p.steps(3);
-    assert!(p.has("Handed off to Claude Code."));
+    assert!(p.has("Handed off to Claude Code"), "the hand-off popup, not a bare toast");
+    assert!(p.has("It reads the task and sends you a plan to approve before it builds anything."));
 }
 
 #[test]
@@ -532,7 +533,7 @@ fn the_inbox_carries_the_waiting_count() {
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::Home, None, (1440.0, 900.0), false, false);
     let nav = p.harness.get_by_label("Inbox");
-    assert_eq!(nav.accesskit_node().numeric_value(), Some(2.0));
+    assert_eq!(nav.accesskit_node().numeric_value(), Some(3.0));
     drop(p);
 
     let mut f = home_fixtures(active());

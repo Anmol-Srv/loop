@@ -568,7 +568,7 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let Some(a) = s.ask.clone() else { return gone };
     let (mut go, mut close) = (false, false);
     let delete = a.act == Act::Delete;
-    let modal = super::agents::dialog(ctx, "task:confirm", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:confirm", super::agents::DIALOG_W * 0.8, |ui| {
         let verb = if delete { "Delete" } else { "Archive" };
         super::agents::heading(ui, &format!("{verb} \u{201c}{}\u{201d}?", a.title));
         ui.add_space(space::XS);
@@ -608,12 +608,12 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:dismiss", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:dismiss", super::agents::DIALOG_W * 0.8, |ui| {
         super::agents::heading(ui, &format!("Dismiss \u{201c}{title}\u{201d}?"));
         ui.add_space(space::XS);
         w::muted(
             ui,
-            "It leaves triage as dropped. The agent will not file this message again.",
+            "It is dropped and leaves the Inbox. The agent will not file this message again.",
         );
         ui.add_space(space::LG);
         let field = w::field(
@@ -650,7 +650,7 @@ fn handoff_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:handoff", super::agents::DIALOG_W, |ui| {
+    let modal = w::popover(ctx, "task:handoff", super::agents::DIALOG_W, |ui| {
         super::agents::heading(ui, &format!("Hand off to {}", h.agent_name));
         ui.add_space(space::MD);
         let field = w::field_multiline(
@@ -705,7 +705,7 @@ fn take_back_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:takeback", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:takeback", super::agents::DIALOG_W * 0.8, |ui| {
         super::agents::heading(ui, &format!("Take \u{201c}{title}\u{201d} back from {agent}?"));
         ui.add_space(space::XS);
         w::muted(

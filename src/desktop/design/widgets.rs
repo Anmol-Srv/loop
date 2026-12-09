@@ -325,6 +325,46 @@ pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> Response {
 
 // ---------------------------------------------------------------- controls
 
+pub fn popover(ctx: &egui::Context, id: impl egui::AsId, width: f32, add: impl FnOnce(&mut egui::Ui)) -> Popover {
+    let id = egui::Id::new(id);
+    let pass = ctx.cumulative_pass_nr();
+    let fallback = ctx.content_rect().center() - egui::vec2(width / 2.0, 80.0);
+    let pointer = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(fallback);
+    let (at, fresh) = match ctx.data(|d| d.get_temp::<(egui::Pos2, u64)>(id)) {
+        Some((at, last)) if last + 1 >= pass => (at, false),
+        _ => (pointer, true),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (at, pass)));
+    let area = egui::Area::new(id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(colour::SURFACE())
+                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
+                .corner_radius(radius::LG)
+                .inner_margin(egui::Margin::same(space::LG as i8))
+                .shadow(ui.style().visuals.popup_shadow)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    add(ui);
+                });
+        });
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    Popover { close: escape || (!fresh && area.response.clicked_elsewhere()) }
+}
+
+pub struct Popover {
+    close: bool,
+}
+
+impl Popover {
+    pub fn should_close(&self) -> bool {
+        self.close
+    }
+}
+
 // ---------------------------------------------------------------- buttons
 //
 // One implementation, five variants. They all allocate, read their own hover
@@ -859,6 +899,7 @@ fn error_box(ui: &mut Ui, message: &str, retry: bool) -> bool {
 const POPUPS: &str = "widgets:popups";
 /// A popup's action was clicked: the task id it opens. The shell takes it.
 const POPUP_OPEN: &str = "widgets:popup-open";
+const POPUP_UNDO: &str = "widgets:popup-undo";
 
 /// What a popup is about, which sets its icon and accent.
 #[derive(Clone, Copy, PartialEq)]
@@ -879,11 +920,12 @@ pub struct Popup {
     pub tone: PopTone,
     /// ("Open", task id): a button that opens the task.
     pub action: Option<(String, String)>,
+    pub undo: Option<String>,
 }
 
 impl Popup {
     pub fn new(tone: PopTone, title: impl Into<String>) -> Self {
-        Self { title: title.into(), detail: None, tone, action: None }
+        Self { title: title.into(), detail: None, tone, action: None, undo: None }
     }
     pub fn detail(mut self, d: impl Into<String>) -> Self {
         self.detail = Some(d.into()).filter(|d: &String| !d.trim().is_empty());
@@ -891,6 +933,10 @@ impl Popup {
     }
     pub fn open_task(mut self, label: impl Into<String>, task_id: impl Into<String>) -> Self {
         self.action = Some((label.into(), task_id.into()));
+        self
+    }
+    pub fn undo(mut self, token: impl Into<String>) -> Self {
+        self.undo = Some(token.into());
         self
     }
 }
@@ -926,10 +972,14 @@ pub fn take_popup_open(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(POPUP_OPEN)))
 }
 
+pub fn take_popup_undo(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(POPUP_UNDO)))
+}
+
 fn lasts(p: &Popup) -> f64 {
     if p.tone == PopTone::Error {
         7.0
-    } else if p.detail.is_some() || p.action.is_some() {
+    } else if p.detail.is_some() || p.action.is_some() || p.undo.is_some() {
         6.0
     } else {
         3.0
@@ -952,6 +1002,7 @@ pub fn toasts(ctx: &egui::Context) {
     let calm = ctx.global_style().animation_time <= f32::EPSILON;
     let mut close: Option<u64> = None;
     let mut open: Option<String> = None;
+    let mut undo: Option<String> = None;
     let mut hovered: Option<u64> = None;
     // Bottom-right, stacking upward with the newest nearest the corner: the
     // top-right belongs to the toolbar and the notifications panel.
@@ -1003,6 +1054,12 @@ pub fn toasts(ctx: &egui::Context) {
                                         close = Some(*id);
                                     }
                                 }
+                                if let Some(token) = &p.undo {
+                                    if link(ui, "Undo").clicked() {
+                                        undo = Some(token.clone());
+                                        close = Some(*id);
+                                    }
+                                }
                             });
                             let x = ui.add(egui::Button::new(RichText::new(egui_phosphor::regular::X).size(text::CAPTION).color(colour::TEXT_FAINT())).frame(false));
                             x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
@@ -1028,6 +1085,9 @@ pub fn toasts(ctx: &egui::Context) {
     }
     if let Some(task) = open {
         open_later(ctx, task);
+    }
+    if let Some(token) = undo {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(POPUP_UNDO), token));
     }
     ctx.data_mut(|d| d.insert_temp(key, list));
     ctx.request_repaint_after(std::time::Duration::from_millis(if calm { 250 } else { 16 }));

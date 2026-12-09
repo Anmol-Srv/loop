@@ -676,7 +676,7 @@ fn skills_section(ui: &mut egui::Ui) {
                             Err(e) => w::toast(ui.ctx(), format!("Could not install: {e}"), true),
                         }
                     }
-                    if w::ghost(ui, "Copy").clicked() {
+                    if w::ghost(ui, "Copy skill").clicked() {
                         ui.ctx().copy_text(body.to_owned());
                         w::toast(ui.ctx(), "Copied.", false);
                     }
@@ -967,7 +967,7 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                     w::caption(ui, "No task right now");
                     ui.label(RichText::new("Hand it one from the task\u{2019}s page.").size(text::SMALL).color(colour::TEXT_MUTED()));
                 } else {
-                    w::caption(ui, "Files tasks; it doesn\u{2019}t take hand-offs");
+                    w::caption(ui, "Doesn\u{2019}t take hand-offs");
                 }
 
                 if intake {
@@ -1707,7 +1707,7 @@ fn confirm_dialog(ctx: &egui::Context, net: &mut Net, local: &mut Local) {
     };
     let mut go = false;
     let mut close = false;
-    let modal = dialog(ctx, "agents:confirm", DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "agents:confirm", DIALOG_W * 0.8, |ui| {
         if ask.revoke {
             heading(ui, &format!("Revoke {}?", ask.name));
             ui.add_space(space::XS);

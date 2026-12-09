@@ -88,9 +88,10 @@ impl Page<'_> {
     fn button(&mut self, label: &str) {
         self.click(egui::accesskit::Role::Button, label);
     }
-    /// A request is out: `Net::inflight` has at least one `true`.
+    /// A folder change is out. Only the folder action counts: the page's own
+    /// loads stay in flight against the silent server.
     fn request_out(&self) -> bool {
-        self.app.borrow().as_ref().unwrap().net.as_ref().unwrap().inflight.values().any(|b| *b)
+        self.app.borrow().as_ref().unwrap().net.as_ref().unwrap().inflight.get("settings:folders:action") == Some(&true)
     }
 }
 
@@ -149,11 +150,13 @@ fn folders_tab<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures) -> Pag
 }
 
 #[test]
-fn settings_opens_on_the_profile() {
+fn settings_opens_on_the_account_and_appearance_holds_the_themes() {
     let f = base();
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Settings, None);
-    assert!(p.has("Appearance"));
+    let mut p = page(&app, &f, Tab::Settings, None);
+    assert!(p.has("Your identity, and where you're signed in."));
+    p.harness.get_by_label("Appearance").click();
+    p.steps(3);
     assert!(p.has("Dark theme") && p.has("Light theme") && p.has("System theme"));
     assert!(p.has("Sky accent"));
 }
@@ -167,7 +170,7 @@ fn folders_list_with_a_default_badge_and_the_helper_copy() {
     assert!(p.has("/Users/anmol/code/mycohort-api"));
     assert!(p.has("dr-doom"));
     assert!(p.has("Default"), "the default badge");
-    assert!(p.harness.query_by_label_contains("Folders your agent can work in").is_some());
+    assert!(p.has("Where your agent works when a task has no project."));
 }
 
 #[test]

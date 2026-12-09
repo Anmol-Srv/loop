@@ -111,8 +111,13 @@ pub fn state(ui: &mut Ui, label: &str, tone: Tone) -> Response {
     response
 }
 
+pub fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 pub fn discipline(ui: &mut Ui, discipline: &str) -> Response {
-    ui.add(egui::Label::new(RichText::new(discipline).size(text::SMALL).color(colour::TEXT_2())).truncate().selectable(false))
+    ui.add(egui::Label::new(RichText::new(sentence(discipline)).size(text::SMALL).color(colour::TEXT_2())).truncate().selectable(false))
 }
 
 pub fn blocked(ui: &mut Ui) -> Response {

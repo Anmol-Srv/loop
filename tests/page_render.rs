@@ -39,6 +39,7 @@ const SHOTS: &[Shot] = &[
     Shot { name: "inbox-question", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "inbox-snooze", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "inbox-dismiss", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-settle", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "home", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "mytasks-board", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
@@ -51,13 +52,13 @@ const SHOTS: &[Shot] = &[
     Shot { name: "project-overdue", tab: Tab::Projects, project: Some(CHECKOUT), task: None, signed_in: true },
     Shot { name: "task", tab: Tab::Home, project: None, task: Some(TASK_IN_PROGRESS), signed_in: true },
     Shot { name: "task-shipped", tab: Tab::Home, project: None, task: Some(TASK_SHIPPED), signed_in: true },
+    Shot { name: "task-archive", tab: Tab::Home, project: None, task: Some(TASK_IN_PROGRESS), signed_in: true },
     Shot { name: "task-agent", tab: Tab::Home, project: None, task: Some(TASK_AGENT), signed_in: true },
     Shot { name: "task-handoff", tab: Tab::Home, project: None, task: Some(TASK_HANDOFF), signed_in: true },
     Shot { name: "long-task", tab: Tab::Home, project: None, task: Some(TASK_LONG), signed_in: true },
     Shot { name: "long-agent", tab: Tab::Home, project: None, task: Some(TASK_LONG_AGENT), signed_in: true },
     Shot { name: "long-project", tab: Tab::Projects, project: Some(LONG_PROJECT), task: None, signed_in: true },
     Shot { name: "long-projects", tab: Tab::Projects, project: None, task: None, signed_in: true },
-    Shot { name: "long-mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask-held", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "notifications", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
@@ -98,7 +99,7 @@ fn stage(shot: &Shot, app: &mut App) {
 fn interact(shot: &Shot, harness: &mut Harness<'_>) {
     const FILED: &str = "Learners cannot submit assignments on the PM cohort";
     let first = match shot.name {
-        "inbox" | "inbox-dismiss" | "inbox-snooze" => Some(FILED),
+        "inbox" | "inbox-dismiss" | "inbox-snooze" | "inbox-settle" => Some(FILED),
         _ => None,
     };
     if let Some(node) = first.and_then(|l| harness.query_by_label(l)) {
@@ -127,6 +128,8 @@ fn interact(shot: &Shot, harness: &mut Harness<'_>) {
         "inbox-question" => harness.query_by_label("Cart totals API"),
         "inbox-snooze" => harness.query_by_label("Snooze"),
         "inbox-dismiss" => harness.query_by_label("Dismiss"),
+        "inbox-settle" => harness.query_by_label("Settle"),
+        "task-archive" => harness.query_all_by_label("More actions").next(),
         "inbox-settled" => harness
             .query_all_by(|n| n.label().as_deref() == Some("Settled") && n.role() == egui::accesskit::Role::Button)
             .next(),
@@ -146,6 +149,12 @@ fn interact(shot: &Shot, harness: &mut Harness<'_>) {
         harness.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(shot)));
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+    }
+    if shot.name == "task-archive" {
+        harness.get_by_label("Archive\u{2026}").click();
+        for _ in 0..6 {
             harness.step();
         }
     }
@@ -253,4 +262,10 @@ fn render(shot: &Shot, width: f32, label: &str, url: &str, token: &str) {
     let path = format!("docs/design-mocks/render/pages/{}-{label}{tag}.png", shot.name);
     harness.render().expect("render").save(&path).expect("write png");
     eprintln!("wrote {path}");
+    if shot.name == "mytasks-board" {
+        if let Some(list) = harness.query_by_label("List view") {
+            list.click();
+            harness.step();
+        }
+    }
 }

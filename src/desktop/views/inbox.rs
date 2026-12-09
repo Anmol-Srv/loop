@@ -65,6 +65,7 @@ struct State {
     view: View,
     selected: Option<String>,
     sent: bool,
+    put_away: Option<(usize, Value, View)>,
 }
 
 thread_local! {
@@ -135,6 +136,35 @@ fn snooze(net: &mut Net, ids: Vec<String>, until: DateTime<Utc>) {
     send(net, "snooze", json!({ "taskIds": ids, "until": until.to_rfc3339() }));
 }
 
+pub fn undo(net: &mut Net, id: String) {
+    let Some((at, row, went)) = STATE.with(|s| s.borrow_mut().put_away.take_if(|(_, r, _)| str_at(r, "taskId") == id)) else {
+        return restore(net, vec![id]);
+    };
+    for v in VIEWS.into_iter().filter(|v| *v != View::Inbox) {
+        net.edit(v.key(), |d| {
+            if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain(|i| str_at(i, "taskId") != id);
+            }
+        });
+    }
+    let waiting = i64::from(flag(&row, "unread") || flag(&row, "pending"));
+    net.edit(View::Inbox.key(), |d| {
+        if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
+            items.insert(at.min(items.len()), row.clone());
+        }
+    });
+    for v in VIEWS {
+        net.edit(v.key(), |d| {
+            let Some(c) = d.get_mut("counts") else { return };
+            add(c, View::Inbox.count(), 1);
+            add(c, went.count(), -1);
+            add(c, "waiting", waiting);
+        });
+    }
+    STATE.with(|s| s.borrow_mut().selected = Some(id.clone()));
+    send(net, "restore", json!({ "taskIds": [id] }));
+}
+
 fn restore(net: &mut Net, ids: Vec<String>) {
     shift(net, View::Inbox, &ids);
     send(net, "restore", json!({ "taskIds": ids }));
@@ -147,6 +177,15 @@ fn send(net: &mut Net, verb: &str, body: Value) {
 }
 
 fn shift(net: &mut Net, to: View, ids: &[String]) {
+    if to != View::Inbox {
+        let mut seen = None;
+        net.edit(View::Inbox.key(), |d| {
+            let items = d.get("items").and_then(Value::as_array);
+            seen = items
+                .and_then(|a| a.iter().position(|i| ids.iter().any(|id| id == str_at(i, "taskId"))).map(|at| (at, a[at].clone(), to)));
+        });
+        STATE.with(|s| s.borrow_mut().put_away = seen);
+    }
     let mut moved: Vec<(View, i64, i64)> = Vec::new();
     for from in VIEWS.into_iter().filter(|v| *v != to) {
         let (mut n, mut waiting) = (0, 0);
@@ -330,13 +369,14 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         }
         Some(Act::Settle(id)) => {
             let n = next(&id);
+            w::popup(&ctx, w::Popup::new(w::PopTone::Ok, "Settled.").undo(id.clone()));
             settle(net, vec![id]);
             n
         }
         Some(Act::Snooze(id, until)) => {
             let n = next(&id);
+            w::popup(&ctx, w::Popup::new(w::PopTone::Ok, format!("Snoozed until {}.", when(until))).undo(id.clone()));
             snooze(net, vec![id], until);
-            w::toast(&ctx, format!("Snoozed until {}.", when(until)), false);
             n
         }
         Some(Act::Restore(id)) => {
@@ -568,8 +608,10 @@ fn reason(r: &Value) -> String {
     let detail = str_at(r, "detail").lines().next().unwrap_or("").trim();
     let words = match str_at(r, "kind") {
         "filing" => filing(r),
-        "question" => format!("{} is waiting on your answer", who("Your agent")),
-        "plan" => format!("{} sent a plan to approve", who("Your agent")),
+        "question" if flag(r, "pending") => format!("{} is waiting on your answer", who("Your agent")),
+        "question" => format!("{} asked you a question", who("Your agent")),
+        "plan" if flag(r, "pending") => format!("{} sent a plan to approve", who("Your agent")),
+        "plan" => format!("{} sent a plan", who("Your agent")),
         "review" | "submitted" => format!("{} submitted it for review", who("Your agent")),
         "assigned" => format!("{} assigned it to you", who("Someone")),
         "status" => format!("{} moved it to {}", who("Someone"), status_label(detail)),
@@ -790,8 +832,10 @@ mod tests {
         assert_eq!(filed(serde_json::json!({"author": "Rahul"})), "Rahul in a direct message");
         assert_eq!(filed(serde_json::json!({"agent": "Slack Agent"})), "Slack Agent filed it for you");
         assert_eq!(filed(Value::Null), "Filed for you");
-        let r = serde_json::json!({"kind": "plan", "actor": "Hermes", "back": true, "settledAt": "2026-12-09T10:00:00Z"});
+        let r = serde_json::json!({"kind": "plan", "pending": true, "actor": "Hermes", "back": true, "settledAt": "2026-12-09T10:00:00Z"});
         assert_eq!(reason(&r), "Back from Settled: Hermes sent a plan to approve");
-        assert_eq!(reason(&serde_json::json!({"kind": "question"})), "Your agent is waiting on your answer");
+        assert_eq!(reason(&serde_json::json!({"kind": "plan", "actor": "Hermes"})), "Hermes sent a plan");
+        assert_eq!(reason(&serde_json::json!({"kind": "question", "pending": true})), "Your agent is waiting on your answer");
+        assert_eq!(reason(&serde_json::json!({"kind": "question"})), "Your agent asked you a question");
     }
 }

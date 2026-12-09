@@ -219,7 +219,7 @@ fn cards_show_roles_and_the_menu_switches_them() {
         1,
         "only Slack Agent files them"
     );
-    assert!(p.has("Files tasks; it doesn\u{2019}t take hand-offs"));
+    assert!(p.has("Doesn\u{2019}t take hand-offs"));
 
     // Slack Agent's card comes first; its menu offers to take hand-offs.
     p.harness

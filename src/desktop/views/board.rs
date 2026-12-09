@@ -890,7 +890,7 @@ fn rail(
                     let name = str_at(d, "discipline");
                     let font = egui::FontId::proportional(text::SMALL);
                     let mut line = egui::text::LayoutJob::default();
-                    line.append(name, 0.0, egui::TextFormat::simple(font.clone(), colour::TEXT_2()));
+                    line.append(&c::sentence(name), 0.0, egui::TextFormat::simple(font.clone(), colour::TEXT_2()));
                     line.append(
                         &format!("{} of {}", num_at(d, "done"), num_at(d, "total")),
                         space::XS,
@@ -1831,7 +1831,7 @@ pub(super) fn project_action(ctx: &egui::Context, net: &mut Net, s: &mut State) 
     let mut go = s.ask.as_ref().is_some_and(|a| a.act == Act::Restore);
     if let Some(ask) = s.ask.as_mut().filter(|a| a.act != Act::Restore) {
         let mut close = false;
-        let modal = super::agents::dialog(ctx, "project:confirm", super::agents::DIALOG_W, |ui| {
+        let modal = w::popover(ctx, "project:confirm", super::agents::DIALOG_W, |ui| {
             (go, close) = confirm(ui, ask);
         });
         if close || modal.should_close() {

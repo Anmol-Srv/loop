@@ -1546,17 +1546,7 @@ mod date_tests {
 /// None while it is still asking. Escape and clicking outside keep it.
 fn confirm_remove(ctx: &egui::Context, id: egui::Id, name: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = super::widgets::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 egui::RichText::new(format!("Remove the \u{201c}{name}\u{201d} label?"))
                     .size(text::CARD)
