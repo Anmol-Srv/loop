@@ -144,7 +144,6 @@ fn page<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures, tab: Tab, tas
 
 // ------------------------------------------------------------------ the Settings page
 
-/// Settings opens on Profile; Folders is its second tab.
 fn folders_tab<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures) -> Page<'a> {
     let mut p = page(app, fixtures, Tab::Settings, None);
     p.harness.get_by_label("Folders").click();
@@ -153,15 +152,16 @@ fn folders_tab<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures) -> Pag
 }
 
 #[test]
-fn settings_opens_on_the_account_and_appearance_holds_the_themes() {
+fn settings_opens_on_appearance_and_account_holds_workspaces_and_updates() {
     let f = base();
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Settings, None);
-    assert!(p.has("Your identity, and where you're signed in."));
-    p.harness.get_by_label("Appearance").click();
-    p.steps(3);
     assert!(p.has("Dark theme") && p.has("Light theme") && p.has("System theme"));
     assert!(p.has("Sky accent"));
+    p.harness.get_by_label("Account").click();
+    p.steps(3);
+    assert!(p.has("Workspaces") && p.has("Add workspace") && p.has("Claude Code skills"));
+    assert!(p.harness.query_by_label("Updates").is_none(), "Updates lives inside Account");
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn adding_a_folder_validates_before_it_sends() {
     let f = base();
     let app = RefCell::new(None);
     let mut p = folders_tab(&app, &f);
-    p.button("+ Add folder");
+    p.button("Add folder");
 
     // Nothing typed: Add stays off.
     assert!(p.harness.get_by_label("Add").accesskit_node().is_disabled());

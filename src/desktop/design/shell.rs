@@ -95,12 +95,15 @@ pub fn sidebar(
             // because the window has no title bar.
             ui.add_space(TRAFFIC_LIGHTS);
 
-            switcher = Some(workspace_button(ui, brand, narrow));
             if !narrow {
-                ui.add_space(space::MD);
-                search = search_field(ui).clicked();
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), MARK_SIZE + space::MD), egui::Sense::hover());
+                let slot = egui::Rect::from_min_max(egui::pos2(row.right() - row.height(), row.top()), row.max);
+                let brand_rect = row.with_max_x(slot.left() - space::XXS);
+                switcher = Some(ui.scope_builder(egui::UiBuilder::new().max_rect(brand_rect), |ui| workspace_button(ui, brand, false)).inner);
+                search = search_button(ui, slot).clicked();
                 ui.add_space(space::MD);
             } else {
+                switcher = Some(workspace_button(ui, brand, true));
                 // The box has no room, so search becomes one more icon row
                 // and its hover text carries the shortcut.
                 let item = NavItem::new(egui_phosphor::regular::MAGNIFYING_GLASS, "Search (\u{2318}K)", false);
@@ -249,12 +252,9 @@ fn workspace_button(ui: &mut Ui, brand: &Brand<'_>, narrow: bool) -> Response {
         colour::TEXT(),
         room,
     );
-    let detail = super::widgets::truncated(ui, brand.detail, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT(), room);
-    let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
-    let name_h = name.size().y;
+    let top = rect.center().y - name.size().y / 2.0;
     let p = ui.painter();
     p.galley(egui::pos2(x, top), name, colour::TEXT());
-    p.galley(egui::pos2(x, top + name_h), detail, colour::TEXT_FAINT());
     if brand.switchable {
         p.text(
             egui::pos2(rect.right() - space::XS - caret_w / 2.0, rect.center().y),
@@ -287,54 +287,27 @@ pub fn paint_lock_badge(p: &egui::Painter, c: egui::Pos2) {
 
 /// The palette's front door. Drawn as a box rather than a button because
 /// that is where people look for search, and the shortcut chip teaches ⌘K.
-fn search_field(ui: &mut Ui) -> Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), size::CONTROL + 2.0),
-        egui::Sense::click(),
-    );
-    let response = super::motion::operable(ui, response, radius::SM as f32);
+fn search_button(ui: &mut Ui, rect: egui::Rect) -> Response {
+    let response = ui.interact(rect, egui::Id::new("shell:search"), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search"));
+    let response = super::motion::operable(ui, response, radius::MD as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = super::motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, colour::INSET());
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(1.0, if response.hovered() { colour::LINE_STRONG() } else { colour::LINE() }),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
-        egui::pos2(rect.left() + space::SM, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        egui_phosphor::regular::MAGNIFYING_GLASS,
-        egui::FontId::proportional(text::BODY),
-        colour::TEXT_FAINT(),
-    );
-    p.text(
-        egui::pos2(rect.left() + space::SM + size::ICON_COL, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "Search",
-        egui::FontId::proportional(text::SMALL),
-        colour::TEXT_FAINT(),
-    );
-    // The shortcut chip, so the affordance teaches itself.
-    for (i, key) in ["K", "\u{2318}"].iter().enumerate() {
-        let w = 18.0;
-        let chip = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - space::SM - w / 2.0 - i as f32 * (w + 2.0), rect.center().y),
-            egui::vec2(w, 16.0),
-        );
-        p.rect_filled(chip, radius::SM as f32 - 2.0, colour::SURFACE_HOVER());
-        p.text(
-            chip.center(),
-            egui::Align2::CENTER_CENTER,
-            key,
-            egui::FontId::proportional(text::CAPTION),
-            colour::TEXT_MUTED(),
-        );
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::MD as f32, fill);
     }
-    if response.hovered() {
+    if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        egui_phosphor::regular::MAGNIFYING_GLASS,
+        egui::FontId::proportional(text::BODY),
+        if hot { colour::TEXT_2() } else { colour::TEXT_FAINT() },
+    );
+    response.on_hover_text("Search  \u{2318}K")
 }
 
 /// One sidebar row, for a sidebar that is not the app's own — the Settings

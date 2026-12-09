@@ -38,13 +38,11 @@ const ACCOUNT_AVATAR: f32 = 48.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
-    Account,
-    Autopilot,
     Appearance,
+    Autopilot,
     Folders,
     Members,
-    Workspaces,
-    Updates,
+    Account,
 }
 
 pub struct State {
@@ -68,7 +66,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            section: Section::Account,
+            section: Section::Appearance,
             adding: false,
             name: String::new(),
             path: String::new(),
@@ -191,15 +189,19 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.settings.section
     };
 
-    let me = app.net.as_ref().and_then(|n| n.data("__me")).and_then(|m| m.get("email")).and_then(Value::as_str).unwrap_or("").to_owned();
     let mut picked = None;
     shell::split_at(ui, Some(SIDEBAR_W), |ui| picked = sidebar(ui, section, is_admin), |ui| pane(ui, section, |ui| match section {
-        Section::Updates => super::updates::section(ui, &me),
         Section::Account => {
-            if account_section(ui, &me_name, &me_email, &me_role, &me_department) {
+            let (sign_out, target, add) =
+                account_section(ui, &mut app.settings, &me_name, &me_email, &me_role, &me_department);
+            if sign_out {
                 app.sign_out();
                 crate::desktop::views::chrome::forget_workspaces(ui.ctx());
                 app.tab = Tab::Inbox;
+            } else if let Some(target) = target {
+                app.switch_workspace(&target, ui.ctx());
+            } else if add {
+                app.add_workspace();
             }
         }
         Section::Appearance => appearance_section(ui),
@@ -215,19 +217,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             let net = app.net.as_mut().expect("signed in");
             members_section(ui, net, &mut app.settings);
         }
-        Section::Workspaces => {
-            let email = app
-                .net
-                .as_ref()
-                .and_then(|n| n.data("__me"))
-                .and_then(|m| m.get("email"))
-                .and_then(Value::as_str)
-                .unwrap_or("you@airtribe.live")
-                .to_owned();
-            if let Some(target) = workspaces_section(ui, &mut app.settings, &email) {
-                app.switch_workspace(&target, ui.ctx());
-            }
-        }
     }));
     if let Some(picked) = picked {
         app.settings.section = picked;
@@ -236,16 +225,14 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
 fn nav_sections(is_admin: bool) -> Vec<(&'static str, &'static str, Section)> {
     let mut v = vec![
-        (icon::USER_CIRCLE, "Account", Section::Account),
-        (icon::LIGHTNING, "Autopilot", Section::Autopilot),
         (icon::CIRCLE_HALF, "Appearance", Section::Appearance),
+        (icon::LIGHTNING, "Autopilot", Section::Autopilot),
         (icon::FOLDER_SIMPLE, "Folders", Section::Folders),
     ];
     if is_admin {
         v.push((icon::USERS, "Members", Section::Members));
     }
-    v.push((icon::STACK, "Workspaces", Section::Workspaces));
-    v.push((icon::ARROW_CIRCLE_UP, "Updates", Section::Updates));
+    v.push((icon::USER_CIRCLE, "Account", Section::Account));
     v
 }
 
@@ -254,7 +241,7 @@ fn sidebar(ui: &mut egui::Ui, section: Section, is_admin: bool) -> Option<Sectio
     let mut picked = None;
     for (glyph, label, s) in nav_sections(is_admin) {
         let mut item = shell::NavItem::new(glyph, label, section == s);
-        if s == Section::Updates && super::updates::available().is_some() {
+        if s == Section::Account && super::updates::available().is_some() {
             item = item.badge(1);
         }
         if shell::nav_row(ui, &item).clicked() {
@@ -271,20 +258,16 @@ fn section_title(s: Section) -> &'static str {
         Section::Appearance => "Appearance",
         Section::Folders => "Folders",
         Section::Members => "Members",
-        Section::Workspaces => "Workspaces",
-        Section::Updates => "Updates",
     }
 }
 
 fn section_subtitle(s: Section) -> &'static str {
     match s {
-        Section::Account => "Your identity, and where you're signed in.",
+        Section::Account => "Who you are, where you’re signed in, and which Loop this is.",
         Section::Autopilot => "What Loop does on its own, so only real decisions reach you.",
         Section::Appearance => "How Loop looks on this Mac.",
         Section::Folders => "Where your agent works when a task has no project.",
         Section::Members => "Who's on the team, and their access.",
-        Section::Workspaces => "Every server you've signed in to.",
-        Section::Updates => "Keep Loop and this Mac's setup current.",
     }
 }
 
@@ -354,10 +337,15 @@ fn group_header(ui: &mut egui::Ui, caption: &str, trailing: impl FnOnce(&mut egu
 }
 
 fn group_body(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.set_width(ui.available_width());
-        body(ui);
-    });
+    egui::Frame::new()
+        .fill(colour::SURFACE())
+        .stroke(egui::Stroke::new(1.0, colour::LINE_SOFT()))
+        .corner_radius(radius::LG)
+        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::SM as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
     ui.add_space(space::XL);
 }
 
@@ -427,68 +415,39 @@ fn row_divider(ui: &mut egui::Ui) {
 
 fn account_section(
     ui: &mut egui::Ui,
+    s: &mut State,
     name: &str,
     email: &str,
     role: &str,
     department: &str,
-) -> bool {
-    ui.scope(|ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::LG;
-            avatar::small(ui, email, ACCOUNT_AVATAR);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = space::XXS;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(name)
-                            .size(text::TITLE)
-                            .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                            .color(colour::TEXT()),
-                    );
-                    if !role.is_empty() {
-                        ui.label(RichText::new(c::sentence(role)).size(text::SMALL).color(colour::TEXT_MUTED()));
-                    }
-                });
-                ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
-            });
-        });
-    });
-    ui.add_space(space::XL);
-
-    group(ui, "Details", |ui| {
-        row(ui, "Department", "", false, |ui| {
-            if department.is_empty() {
-                w::muted(ui, "None");
-            } else {
-                ui.label(RichText::new(c::sentence(department)).size(text::BODY).color(colour::TEXT_2()));
-            }
-        });
-    });
-    ui.label(
-        RichText::new("Your name, role and department are managed by an admin.")
-            .size(text::SMALL)
-            .color(colour::TEXT_FAINT()),
-    );
-    ui.add_space(space::XL);
-
-    let mut sign_out = false;
-    // Not in a private workspace: it lives on this Mac, and its account has no
-    // password to sign back in with.
-    if !creds::active().is_some_and(|w| w.private) {
-        group(ui, "", |ui| {
-            row(ui, "Sign out of this workspace", "Other workspaces stay signed in.", false, |ui| {
-                if w::danger(ui, "Sign out", true).clicked() {
-                    sign_out = true;
+) -> (bool, Option<creds::Workspace>, bool) {
+    let about = [role, department].iter().filter(|v| !v.is_empty()).map(|v| c::sentence(v)).collect::<Vec<_>>().join(" \u{00B7} ");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::LG;
+        avatar::small(ui, email, ACCOUNT_AVATAR);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(name)
+                        .size(text::TITLE)
+                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+                        .color(colour::TEXT()),
+                );
+                if !about.is_empty() {
+                    ui.label(RichText::new(&about).size(text::SMALL).color(colour::TEXT_MUTED()))
+                        .on_hover_text("Your name, role and department are managed by an admin.");
                 }
             });
+            ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
         });
-    }
-    sign_out
+    });
+    ui.add_space(space::XL);
+
+    let (target, add, sign_out) = workspaces_section(ui, s, email);
+    super::updates::section(ui, email);
+    (sign_out, target, add)
 }
-
-
-// --------------------------------------------------------------- appearance
 
 fn appearance_section(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -496,7 +455,7 @@ fn appearance_section(ui: &mut egui::Ui) {
     let before = a;
 
     group(ui, "Theme", |ui| {
-        ui.add_space(space::XS);
+        ui.add_space(space::MD);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(space::MD, space::MD);
             for mode in theme::Mode::ALL {
@@ -512,11 +471,6 @@ fn appearance_section(ui: &mut egui::Ui) {
             }
         });
     });
-    ui.label(
-        RichText::new("Saved on this Mac. System follows macOS as it switches between light and dark.")
-            .size(text::SMALL)
-            .color(colour::TEXT_FAINT()),
-    );
 
     if a != before {
         theme::set_appearance(&ctx, a);
@@ -659,8 +613,8 @@ fn folders_section(ui: &mut egui::Ui, net: &mut Net, s: &mut State, can_write: b
         return;
     }
 
-    group_header(ui, "Folders", |ui| {
-        if can_write && !s.adding && w::ghost(ui, "+ Add folder").clicked() {
+    group_header(ui, &counted(rows.len(), "folder"), |ui| {
+        if can_write && !s.adding && w::icon_button(ui, icon::PLUS, "Add folder", w::Emphasis::Secondary, true).clicked() {
             s.adding = true;
             s.name.clear();
             s.path.clear();
@@ -917,7 +871,7 @@ fn members_section(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
         return;
     }
 
-    group_header(ui, "Members", |ui| {
+    group_header(ui, &counted(rows.len(), "member"), |ui| {
         if !s.members.adding && w::primary(ui, "Invite someone", true).clicked() {
             start_member_add(s);
         }
@@ -1319,27 +1273,45 @@ fn same_server(a: &str, b: &str) -> bool {
     a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
 }
 
-fn workspaces_section(ui: &mut egui::Ui, s: &mut State, email: &str) -> Option<creds::Workspace> {
+fn workspaces_section(ui: &mut egui::Ui, s: &mut State, email: &str) -> (Option<creds::Workspace>, bool, bool) {
     let ctx = ui.ctx().clone();
     let list = creds::workspaces();
     let active_server = creds::base_url();
     let mut switch_to = None;
+    let mut add = false;
+    let mut sign_out = false;
+    let can_sign_out = !creds::active().is_some_and(|w| w.private);
 
-    if list.is_empty() {
-        w::empty(ui, "No workspaces yet.", "Sign in to a server to see it here.");
-    } else {
-        group(ui, "Workspaces", |ui| {
-            for (i, w) in list.iter().enumerate() {
-                if i > 0 {
-                    row_divider(ui);
-                }
-                workspace_row(ui, &ctx, w, &active_server, s, &mut switch_to);
+    group_header(ui, "Workspaces", |ui| {
+        add = w::icon_button(ui, icon::PLUS, "Add workspace", w::Emphasis::Secondary, true).clicked();
+    });
+    group_body(ui, |ui| {
+        if list.is_empty() {
+            w::empty(ui, "No workspaces yet.", "Sign in to a server to see it here.");
+        }
+        for (i, w) in list.iter().enumerate() {
+            if i > 0 {
+                row_divider(ui);
             }
-        });
-    }
+            workspace_row(ui, &ctx, w, &active_server, s, &mut switch_to);
+        }
+        if can_sign_out {
+            row(ui, "Sign out of this workspace", "Other workspaces stay signed in.", !list.is_empty(), |ui| {
+                sign_out = w::danger(ui, "Sign out", true).clicked();
+            });
+        }
+    });
 
     private_workspace_group(ui, &list, email);
-    switch_to
+    (switch_to, add, sign_out)
+}
+
+fn counted(n: usize, noun: &str) -> String {
+    match n {
+        0 => String::new(),
+        1 => format!("1 {noun}"),
+        _ => format!("{n} {noun}s"),
+    }
 }
 
 fn workspace_row(
@@ -1506,17 +1478,18 @@ fn private_workspace_group(ui: &mut egui::Ui, list: &[creds::Workspace], email: 
                     w::toast(ui.ctx(), "Copied \u{2014} paste it into Claude Code.", false);
                 }
             });
-            ui.add_space(space::XS);
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(&command).monospace().size(text::SMALL).color(colour::TEXT_2()))
-                        .truncate(),
-                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if w::ghost(ui, "Copy command").clicked() {
                         ui.ctx().copy_text(command.clone());
                         w::toast(ui.ctx(), "Copied.", false);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&command).monospace().size(text::SMALL).color(colour::TEXT_2()))
+                                .truncate(),
+                        );
+                    });
                 });
             });
             ui.add_space(space::SM);

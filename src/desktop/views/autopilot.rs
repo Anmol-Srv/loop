@@ -34,34 +34,39 @@ pub fn section(ui: &mut egui::Ui, net: &mut Net, admin: bool) {
     };
     let mut next = current.clone();
     ui.add_enabled_ui(admin, |ui| {
-        ui.spacing_mut().item_spacing.y = space::LG;
-        optional(ui, &mut next, Choice {
-            field: "acceptFilingsAt",
-            label: "Accept filings it\u{2019}s sure about",
-            detail: "An intake filing this confident skips triage and lands in its suggested project.",
-            options: CONFIDENCE.iter().map(|(v, l)| (json!(v), *l)).collect(),
-            default: json!(0.9),
+        rules(ui, "Intake", |ui| {
+            optional(ui, &mut next, Choice {
+                field: "acceptFilingsAt",
+                label: "Accept filings it\u{2019}s sure about",
+                detail: "An intake filing this confident skips triage and lands in its suggested project.",
+                options: CONFIDENCE.iter().map(|(v, l)| (json!(v), *l)).collect(),
+                default: json!(0.9),
+            });
+            flag(ui, &mut next, "handOffByDefault", "Hand tasks to their owner\u{2019}s agent",
+                "A task assigned to someone with a working agent goes to it straight away. Take it back to keep it.");
         });
-        flag(ui, &mut next, "handOffByDefault", "Hand tasks to their owner\u{2019}s agent",
-            "A task assigned to someone with a working agent goes to it straight away. Take it back to keep it.");
-        plans(ui, &mut next);
-        optional(ui, &mut next, Choice {
-            field: "questionWaitMinutes",
-            label: "Go with the agent\u{2019}s recommendation",
-            detail: "When a question goes unanswered this long, the agent carries on with the answer it recommended.",
-            options: WAITS.iter().map(|(v, l)| (json!(v), *l)).collect(),
-            default: json!(120),
+        rules(ui, "Agents", |ui| {
+            plans(ui, &mut next);
+            optional(ui, &mut next, Choice {
+                field: "questionWaitMinutes",
+                label: "Go with the agent\u{2019}s recommendation",
+                detail: "When a question goes unanswered this long, the agent carries on with the answer it recommended.",
+                options: WAITS.iter().map(|(v, l)| (json!(v), *l)).collect(),
+                default: json!(120),
+            });
         });
-        flag(ui, &mut next, "shipOnMerge", "Ship when the PR merges",
-            "A submission whose PRs have all merged on GitHub is approved for you. Private repositories need a GitHub token on the server.");
-        flag(ui, &mut next, "moveStatuses", "Keep statuses up to date",
-            "Blocked follows \u{201c}waiting on\u{201d} links, a PR starts a task, a merged PR ships it, and a project is Done once every task is.");
-        optional(ui, &mut next, Choice {
-            field: "archiveAfterDays",
-            label: "Archive finished tasks",
-            detail: "Shipped, completed and dropped tasks leave the lists after this long. Restore one from its menu.",
-            options: AGES.iter().map(|(v, l)| (json!(v), *l)).collect(),
-            default: json!(7),
+        rules(ui, "Delivery", |ui| {
+            flag(ui, &mut next, "shipOnMerge", "Ship when the PR merges",
+                "A submission whose PRs have all merged on GitHub is approved for you. Private repositories need a GitHub token on the server.");
+            flag(ui, &mut next, "moveStatuses", "Keep statuses up to date",
+                "Blocked follows \u{201c}waiting on\u{201d} links, a PR starts a task, a merged PR ships it, and a project is Done once every task is.");
+            optional(ui, &mut next, Choice {
+                field: "archiveAfterDays",
+                label: "Archive finished tasks",
+                detail: "Shipped, completed and dropped tasks leave the lists after this long. Restore one from its menu.",
+                options: AGES.iter().map(|(v, l)| (json!(v), *l)).collect(),
+                default: json!(7),
+            });
         });
     });
     if !admin {
@@ -71,6 +76,14 @@ pub fn section(ui: &mut egui::Ui, net: &mut Net, admin: bool) {
         net.seed(KEY, next.clone());
         net.send(SAVE, reqwest::Method::PUT, PATH, next);
     }
+}
+
+fn rules(ui: &mut egui::Ui, caption: &str, body: impl FnOnce(&mut egui::Ui)) {
+    super::settings::group(ui, caption, |ui| {
+        ui.spacing_mut().item_spacing.y = space::LG;
+        ui.add_space(space::LG - space::SM);
+        body(ui);
+    });
 }
 
 fn flag(ui: &mut egui::Ui, next: &mut Value, field: &str, label: &str, detail: &str) {
