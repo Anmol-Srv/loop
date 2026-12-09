@@ -368,6 +368,14 @@ struct Ask {
     id: String,
     title: String,
     act: Act,
+    agent: Option<String>,
+}
+
+fn holder(t: &Value) -> Option<String> {
+    held(t).then(|| {
+        let name = t.get("delegate").map(|d| str_at(d, "name")).unwrap_or_default();
+        if name.is_empty() { "its agent".to_owned() } else { name.to_owned() }
+    })
 }
 
 #[derive(Clone)]
@@ -387,6 +395,7 @@ pub struct Tasks {
     dismiss: Option<(String, String, String)>,
     handoff: Option<Handoff>,
     take_back: Option<(String, String, String)>,
+    archive_after_take_back: Option<Ask>,
     /// The task a triage decision is out for, so its row can say so.
     pub(super) deciding: Option<String>,
     /// What to say when the reply lands, and the task's id if it deletes it.
@@ -413,6 +422,7 @@ impl Tasks {
                     id,
                     title: str_at(t, "title").to_owned(),
                     act,
+                    agent: holder(t).filter(|_| act == Act::Archive),
                 });
                 return;
             }
@@ -509,7 +519,7 @@ impl Tasks {
     }
 
     pub(super) fn archive_now(&mut self, net: &mut Net, t: &Value, act: Act) {
-        self.send(net, Ask { id: str_at(t, "id").to_owned(), title: str_at(t, "title").to_owned(), act });
+        self.send(net, Ask { id: str_at(t, "id").to_owned(), title: str_at(t, "title").to_owned(), act, agent: holder(t).filter(|_| act == Act::Archive) });
     }
 
     pub(super) fn dismiss_now(&mut self, net: &mut Net, id: &str, reason: &str) {
@@ -530,6 +540,13 @@ impl Tasks {
     fn send(&mut self, net: &mut Net, a: Ask) {
         let path = format!("/api/user/tasks/{}", a.id);
         net.invalidate(KEY);
+        if a.agent.is_some() {
+            net.merge(&json!({ "id": a.id, "delegate": null }));
+            net.post(KEY, &format!("{path}/takeback"), json!({}));
+            self.sent = Some((String::new(), None));
+            self.archive_after_take_back = Some(Ask { agent: None, ..a });
+            return;
+        }
         put_away(net, &a.id, json!(chrono::Utc::now().to_rfc3339()));
         match a.act {
             Act::Delete => net.send(KEY, reqwest::Method::DELETE, &path, Value::Null),
@@ -565,7 +582,15 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let mut gone = None;
     if let Some((done, deletes)) = s.sent.take_if(|_| !net.is_loading(KEY)) {
         s.deciding = None;
+        let next = s.archive_after_take_back.take();
         match net.peek(KEY).cloned() {
+            Some(Ok(v)) if next.is_some() => {
+                net.merge(&v);
+                if let Some(a) = next {
+                    s.send(net, a);
+                }
+                return gone;
+            }
             Some(Ok(v)) if str_at(&v, "status") == "proposed" => w::toast(
                 ctx,
                 "Awaiting approval: you do not hold write on this project, so it was recorded as a proposed change.",
@@ -598,11 +623,16 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let delete = a.act == Act::Delete;
     let modal = w::popover(ctx, "task:confirm", super::agents::DIALOG_W * 0.8, |ui| {
         let verb = if delete { "Delete" } else { "Archive" };
-        super::agents::heading(ui, &format!("{verb} \u{201c}{}\u{201d}?", a.title));
+        match &a.agent {
+            Some(agent) => super::agents::heading(ui, &format!("Take \u{201c}{}\u{201d} back from {agent} and archive it?", a.title)),
+            None => super::agents::heading(ui, &format!("{verb} \u{201c}{}\u{201d}?", a.title)),
+        }
         ui.add_space(space::XS);
         w::muted(
             ui,
-            if delete {
+            if a.agent.is_some() {
+                "The agent stops and loses access to the task. Its updates stay in Activity."
+            } else if delete {
                 "Its notes, run log and links go with it. This cannot be undone \u{2014} archive it instead to keep it."
             } else {
                 "It leaves the board, Home and everyone\u{2019}s task lists. Restore it from its menu any time."
@@ -613,6 +643,8 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
             ui.spacing_mut().item_spacing.x = space::SM;
             go = if delete {
                 w::danger(ui, "Delete task", true)
+            } else if a.agent.is_some() {
+                w::danger(ui, "Take back and archive", true)
             } else {
                 w::danger(ui, "Archive", true)
             }
