@@ -67,7 +67,10 @@ pub async fn list(state: &AppState, me: Uuid, view: View) -> AppResult<Value> {
          placed AS (
            SELECT t.id, t.title, t.status, t.priority, pr.name AS project_name,
                   coalesce(p.kind, h.kind) AS kind, p.kind IS NOT NULL AS pending,
-                  coalesce(h.actor, '') AS actor, coalesce(h.detail, '') AS detail,
+                  CASE WHEN p.kind IN ('question', 'plan', 'review')
+                       THEN coalesce((SELECT a.name FROM agent a WHERE a.id = t.delegate_agent_id), h.actor, '')
+                       ELSE coalesce(h.actor, '') END AS actor,
+                  coalesce(h.detail, '') AS detail,
                   coalesce(h.at, t.created_at) AS at, coalesce(h.unread, false) AS unread,
                   s.settled_at, s.snoozed_until,
                   (SELECT json_build_object('kind', src.kind, 'author', src.author,
@@ -89,7 +92,7 @@ pub async fn list(state: &AppState, me: Uuid, view: View) -> AppResult<Value> {
          SELECT json_build_object(
            'items', coalesce((
              SELECT json_agg(json_build_object(
-                      'taskId', id, 'title', title, 'status', status, 'priority', priority,
+                      'id', id, 'taskId', id, 'title', title, 'status', status, 'priority', priority,
                       'projectName', project_name, 'kind', kind, 'pending', pending, 'actor', actor,
                       'detail', detail, 'at', at, 'unread', unread, 'back', back AND place = 'inbox',
                       'settledAt', settled_at, 'snoozedUntil', snoozed_until, 'source', source)
