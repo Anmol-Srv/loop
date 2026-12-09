@@ -164,3 +164,29 @@ async fn snoozed_work_waits_for_its_time_or_for_news(pool: PgPool) {
     let (status, _) = send(&pool, "GET", "/api/user/inbox?view=everything", &me, Value::Null).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[sqlx::test]
+async fn a_note_reaches_everyone_on_the_task_and_anyone_mentioned(pool: PgPool) {
+    let (_, ana) = person(&pool, "ana@x.test").await;
+    let (bo_token, bo) = person(&pool, "bo@x.test").await;
+    let (_, cleo) = person(&pool, "cleo@x.test").await;
+    let (_, dev) = person(&pool, "dev@x.test").await;
+    let (ana_token, _) = token::mint_session(&state(&pool), "ana@x.test").await.unwrap();
+    let id = task(&pool, ana, "Cart totals", "in_progress").await;
+    let notes = |who: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification WHERE person_id = $1 AND kind = 'note'")
+                .bind(who)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    ok(&pool, "POST", &format!("/api/user/tasks/{id}/notes"), &bo_token, json!({"body": "Totals look off, @cleo can you check?"})).await;
+    assert_eq!((notes(ana).await, notes(bo).await, notes(cleo).await, notes(dev).await), (1, 0, 1, 0));
+
+    ok(&pool, "POST", &format!("/api/user/tasks/{id}/notes"), &ana_token, json!({"body": "Fixed it."})).await;
+    assert_eq!((notes(ana).await, notes(bo).await, notes(cleo).await, notes(dev).await), (1, 1, 1, 0), "the earlier commenter hears back, the author never does");
+}
