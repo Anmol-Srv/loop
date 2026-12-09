@@ -130,8 +130,81 @@ impl Quick {
 }
 
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
-    let my_person_id = me_str(app, "personId");
     let viewer = Viewer::of(app);
+    let mut new_task = false;
+    shell::page_title(ui, "Team", "", |ui| {
+        if viewer.can_write {
+            new_task = super::new_task::button(ui);
+        }
+    });
+    body(app, ui);
+    if new_task {
+        super::new_task::open(app);
+    }
+}
+
+pub fn summary(app: &mut App, ui: &mut egui::Ui) {
+    let today = app.net.as_ref().and_then(|n| n.data(HOME)).and_then(|h| h.get("autopilot")).cloned();
+    if let Some(line) = today.as_ref().and_then(autopilot_line) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            ui.label(RichText::new(egui_phosphor::regular::LIGHTNING).size(text::BODY).color(colour::ACCENT()));
+            ui.label(RichText::new(line).size(text::SMALL).color(colour::TEXT_2()));
+        });
+        ui.add_space(space::LG);
+    }
+    body(app, ui);
+}
+
+pub fn digest(ctx: &egui::Context, net: &mut Net) -> String {
+    net.get_once(HOME, "/api/user/home");
+    net.get_once(TASKS, "/api/user/tasks");
+    if net.data(HOME).is_none() || net.data(TASKS).is_none() {
+        return "Loading\u{2026}".to_owned();
+    }
+    let stamp = (net.generation(HOME), net.generation(TASKS), Utc::now().timestamp() / 3600);
+    let (home, tasks) = (net.shared(HOME), net.shared(TASKS));
+    let d = memo(ctx, egui::Id::new(DERIVED), stamp, || derive(home, tasks));
+    let mut parts = Vec::new();
+    match d.alerts.len() {
+        0 => {}
+        1 => parts.push("1 thing needs a look".to_owned()),
+        n => parts.push(format!("{n} things need a look")),
+    }
+    if let Some(line) = net.data(HOME).and_then(|h| h.get("autopilot")).and_then(autopilot_line) {
+        parts.push(line);
+    }
+    if parts.is_empty() {
+        "All quiet".to_owned()
+    } else {
+        parts.join(" \u{00B7} ")
+    }
+}
+
+fn autopilot_line(today: &Value) -> Option<String> {
+    let said: Vec<String> = [
+        ("accepted", "filing accepted", "filings accepted"),
+        ("plans", "plan approved", "plans approved"),
+        ("answered", "question answered", "questions answered"),
+        ("shipped", "task shipped", "tasks shipped"),
+        ("blocked", "task marked blocked", "tasks marked blocked"),
+        ("archived", "task archived", "tasks archived"),
+    ]
+    .iter()
+    .filter_map(|(key, one, many)| {
+        let n = num(today, key);
+        match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            _ => Some(format!("{n} {many}")),
+        }
+    })
+    .collect();
+    (!said.is_empty()).then(|| format!("Autopilot, last 24 hours: {}", said.join(", ")))
+}
+
+fn body(app: &mut App, ui: &mut egui::Ui) {
+    let my_person_id = me_str(app, "personId");
     let net = app.net.as_mut().unwrap();
 
     net.get_once(HOME, "/api/user/home");
@@ -147,13 +220,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let stamp = (net.generation(HOME), net.generation(TASKS), Utc::now().timestamp() / 3600);
     let (home, tasks) = (net.shared(HOME), net.shared(TASKS));
     let d = memo(ui.ctx(), egui::Id::new(DERIVED), stamp, || derive(home, tasks));
-
-    let mut new_task = false;
-    shell::page_title(ui, "Team", "", |ui| {
-        if viewer.can_write {
-            new_task = super::new_task::button(ui);
-        }
-    });
 
     if let Some(err) = &error {
         if w::error_retry(ui, err) {
@@ -195,9 +261,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(space::XXL);
 
-    if new_task {
-        super::new_task::open(app);
-    }
     if let Some((quick, owner)) = narrowed {
         super::mytasks::show_all(ui.ctx(), quick, owner);
         app.tab = Tab::AllTasks;

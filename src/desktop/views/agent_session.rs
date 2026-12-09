@@ -536,7 +536,8 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
                         },
                     ),
                 };
-                minor_line(ui, Node::Mark(mark), owner, &rest, at);
+                let who = if p.get("autoApproved").and_then(Value::as_bool) == Some(true) { "Autopilot" } else { owner };
+                minor_line(ui, Node::Mark(mark), who, &rest, at);
                 prev_minor = true;
             }
             Item::Plan(p) => {
