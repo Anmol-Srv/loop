@@ -711,8 +711,7 @@ fn team_leaves_filings_to_the_inbox() {
     let p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
     assert!(p.has("Team"));
     assert!(!p.has_part("accept or dismiss"), "no filings in Needs attention");
-    assert!(!p.has(BUG_TITLE), "nor in the table");
-    assert!(p.has("Rate leads by role bucket"));
+    assert!(!p.has(BUG_TITLE));
 }
 
 // -------------------------------------------------------------------- renders

@@ -1046,7 +1046,6 @@ pub async fn submit(
         (Some("design"), true) => &["handoff"],
         _ => &["shipped"],
     };
-    // Agents taught the old tracks still say `completed` for "finished".
     let target = match target {
         "completed" => finishing[0],
         other => other,

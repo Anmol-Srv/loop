@@ -59,11 +59,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let on_task = app.task.is_some();
     let sel = |t: Tab| app.tab == t && !on_task;
-    let in_view = |v: views::inbox::View| sel(Tab::Inbox) && views::inbox::view() == v;
     let shown = |n: usize| if n == 0 { String::new() } else { n.to_string() };
 
     let work = vec![
-        shell::NavItem::new(icon::TRAY, "Inbox", in_view(views::inbox::View::Inbox))
+        shell::NavItem::new(icon::TRAY, "Inbox", sel(Tab::Inbox))
             .count(shown(inbox.inbox))
             .badge(if inbox.waiting > 0 { inbox.inbox.max(inbox.waiting) } else { 0 }),
         shell::NavItem::new(icon::LIST_CHECKS, "My work", sel(Tab::MyTasks)).count(shown(mine_open.max(0) as usize)),
@@ -74,10 +73,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         shell::NavItem::new(icon::LIST_BULLETS, "All tasks", sel(Tab::AllTasks)),
         shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
         shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
-    ];
-    let tail = [
-        shell::NavItem::new(icon::CLOCK, "Snoozed", in_view(views::inbox::View::Snoozed)).count(shown(inbox.snoozed)),
-        shell::NavItem::new(icon::CHECK_CIRCLE, "Settled", in_view(views::inbox::View::Settled)).count(shown(inbox.settled)),
     ];
     let groups = vec![
         shell::NavGroup { label: "", items: work },
@@ -118,7 +113,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     views::updates::check(ui.ctx(), false);
     let mut manage_workspaces = false;
 
-    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &tail, |ui| {
+    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &[], |ui| {
         if email.is_empty() {
             return;
         }
@@ -198,9 +193,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         Some((1, 1)) => Some((Tab::AllTasks, None)),
         Some((1, 2)) => Some((Tab::Projects, None)),
         Some((1, _)) => Some((Tab::Agents, None)),
-        Some((_, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Snoozed))),
-        Some(_) => Some((Tab::Inbox, Some(views::inbox::View::Settled))),
-        None => None,
+        Some(_) | None => None,
     };
     if let Some((tab, view)) = destination {
         views::agents::close();

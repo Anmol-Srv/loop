@@ -327,8 +327,6 @@ fn stepper_follows_the_state() {
     for (state, expect) in [
         ("handed_off", ["Handed off: current", "Working: next", "In review: next", "Done: next"]),
         ("working", ["Handed off: done", "Working: current", "In review: next", "Done: next"]),
-        ("needs_input", ["Handed off: done", "Working: done", "Needs you: current", "Done: next"]),
-        ("in_review", ["Handed off: done", "Working: done", "In review: current", "Done: next"]),
         ("done", ["Handed off: done", "Working: done", "In review: done", "Done: done"]),
     ] {
         let f = task_fixtures(state, true);
@@ -338,7 +336,12 @@ fn stepper_follows_the_state() {
             assert!(p.has(label), "{state}: {label}");
         }
     }
-    // A teammate reads whose turn it is, not "you".
+    for state in ["needs_input", "plan_review", "in_review"] {
+        let f = task_fixtures(state, true);
+        let app = RefCell::new(None);
+        let p = task_page(&app, &f);
+        assert!(!p.has("Handed off: done"), "{state}: the pinned card says it");
+    }
     let f = task_fixtures("needs_input", false);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);

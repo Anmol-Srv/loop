@@ -31,6 +31,7 @@ pub(super) enum Pick {
     Project(Option<(String, String)>),
     Edit,
     CopyHandover,
+    NeedsChange(bool),
 }
 
 /// Who is looking, as far as a menu needs to know.
@@ -122,6 +123,17 @@ pub(super) fn task_items(ui: &mut egui::Ui, t: &Value, viewer: &Viewer, row: boo
         }
         if mine && !held(t) && viz::menu_item(ui, "Copy hand-over", false, None) {
             pick = Some(Pick::CopyHandover);
+        }
+        let needs_change = t.get("needsChange").and_then(Value::as_bool).unwrap_or(true);
+        let design = str_at(t, "discipline") == "design";
+        let word = match (needs_change, design) {
+            (true, true) => "No design change",
+            (true, false) => "No code change",
+            (false, true) => "Needs a handoff",
+            (false, false) => "Needs a PR",
+        };
+        if viz::menu_item(ui, word, false, (!viewer.can_write).then_some(READ_ONLY)) {
+            pick = Some(Pick::NeedsChange(!needs_change));
         }
         viz::menu_rule(ui);
     }
@@ -454,6 +466,15 @@ impl Tasks {
                 net.merge(&json!({ "id": id, "priority": p }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 format!("Priority set to P{p}.")
+            }
+            Pick::NeedsChange(v) => {
+                let at = str_at(t, "updatedAt");
+                let mut body = json!({ "needsChange": v });
+                if !at.is_empty() {
+                    body["expectedUpdatedAt"] = json!(at);
+                }
+                net.patch(KEY, &format!("{path}/details"), body);
+                if v { "It needs a change to finish now." } else { "It finishes at Done now, with nothing to ship." }.to_owned()
             }
             Pick::Project(into) => {
                 let at = str_at(t, "updatedAt");

@@ -440,17 +440,31 @@ fn list_pane(
         View::Settled => counts.settled,
     };
     shell::toolbar(ui, |ui| {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(view.title())
-                    .size(text::CARD)
-                    .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                    .color(colour::TEXT()),
-            )
-            .selectable(false),
-        );
-        if n > 0 {
-            ui.label(egui::RichText::new(n.to_string()).size(text::SMALL).color(colour::TEXT_FAINT()));
+        if bar.is_some() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(view.title())
+                        .size(text::CARD)
+                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+                        .color(colour::TEXT()),
+                )
+                .selectable(false),
+            );
+            if n > 0 {
+                ui.label(egui::RichText::new(n.to_string()).size(text::SMALL).color(colour::TEXT_FAINT()));
+            }
+        } else {
+            ui.spacing_mut().item_spacing.x = space::XXS;
+            for v in VIEWS {
+                let count = match v {
+                    View::Inbox => counts.inbox,
+                    View::Snoozed => counts.snoozed,
+                    View::Settled => counts.settled,
+                };
+                if super::home::count_tab(ui, v.title(), count, v == view, false).clicked() && v != view {
+                    open(v);
+                }
+            }
         }
         if let Some((r, snooze_key)) = bar {
             ui.add_space(space::SM);

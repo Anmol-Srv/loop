@@ -10,7 +10,6 @@ use uuid::Uuid;
 pub const ENG_FLOW: [&str; 3] = ["open", "in_progress", "shipped"];
 pub const DESIGN_FLOW: [&str; 5] = ["open", "in_progress", "research", "handoff", "shipped"];
 
-/// Work with nothing to ship ends at `completed`, which the app calls Done.
 const ENG_NO_CHANGE: [&str; 3] = ["open", "in_progress", "completed"];
 const DESIGN_NO_CHANGE: [&str; 4] = ["open", "in_progress", "research", "completed"];
 

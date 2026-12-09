@@ -1,7 +1,3 @@
--- Completed leaves the tracks that ship: engineering goes In progress, then
--- Shipped; design goes on to Handoff. Only work with nothing to ship still
--- ends at `completed`, which the app calls Done. Design work an older flow
--- already finished at `completed` counts as shipped.
 WITH moved AS (
   SELECT t.id,
          CASE WHEN p.department = 'design' AND t.done_at IS NULL THEN 'handoff' ELSE 'shipped' END AS finish,

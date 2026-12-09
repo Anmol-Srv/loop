@@ -212,10 +212,10 @@ fn delete_is_greyed_with_the_reason_without_the_right() {
 }
 
 #[test]
-fn archive_from_a_home_row_asks_first() {
+fn archive_from_a_task_row_asks_first() {
     let app = RefCell::new(None);
     let f = fixtures(true);
-    let mut p = page(&app, &f, Tab::Home, None, None, 1440.0, false);
+    let mut p = page(&app, &f, Tab::MyTasks, None, None, 1440.0, false);
     p.right_click(TITLE);
     for item in TASK_ITEMS {
         assert!(p.has(item), "{item} is on the row's menu");

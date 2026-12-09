@@ -137,16 +137,40 @@ pub(super) fn show(ui: &mut egui::Ui, net: &mut Net, s: &Session, st: &mut State
     let mut ask = None;
 
     shell::divider(ui);
-    shell::section(ui, "Agent session");
+    shell::section_with(ui, "Agent session", |ui| {
+        ui.spacing_mut().item_spacing.x = space::XS;
+        let seen = str_of(d, "lastSeenAt").map_or_else(|| "not seen yet".to_owned(), |at| format!("seen {}", ago(at)));
+        let tip = str_of(d, "lastSeenAt").map(exact).unwrap_or_default();
+        ui.label(RichText::new(seen).size(text::SMALL).color(colour::TEXT_FAINT())).on_hover_text(tip);
+        ui.label(RichText::new("\u{00B7}").size(text::SMALL).color(colour::TEXT_FAINT()));
+        let mut who = format!("{owner_first}\u{2019}s agent");
+        if let Some(rt) = str_of(d, "runtime") {
+            who += &format!(" \u{00B7} {}", super::agents::runtime_label(rt));
+        }
+        let label = egui::Label::new(RichText::new(agent).size(text::SMALL).color(colour::TEXT_2()));
+        match str_of(d, "id").filter(|_| s.private) {
+            Some(id) => {
+                let link = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(who);
+                link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, format!("Open {agent}")));
+                if link.clicked() {
+                    super::agents::open(id);
+                }
+            }
+            None => {
+                ui.add(label).on_hover_text(who);
+            }
+        }
+        face::avatar(ui, str_of(d, "id").unwrap_or(agent), face::SM, Presence::of(state, str_of(d, "lastSeenAt")), agent);
+    });
 
     // ---- where it is
-    let (steps, current, complete) = stages(state, s, owner_first);
-    let tone = match state {
-        "needs_input" | "plan_review" | "in_review" => colour::ASK(),
-        _ => colour::INFO(),
-    };
-    face::stepper(ui, &steps, current, complete, tone);
-    if !matches!(state, "needs_input" | "plan_review" | "in_review") {
+    let asks = matches!(state, "needs_input" | "plan_review" | "in_review");
+    if !(asks && s.private) {
+        let (steps, current, complete) = stages(state, s, owner_first);
+        let tone = if asks { colour::ASK() } else { colour::INFO() };
+        face::stepper(ui, &steps, current, complete, tone);
+    }
+    if !asks {
         ui.add_space(space::MD);
         now_line(ui, d, state, short);
     }

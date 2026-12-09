@@ -38,7 +38,6 @@ use crate::desktop::App;
 /// The usual order of the flow. Anything the server reports that is not in
 /// here keeps its own order, after these — a new discipline should appear
 /// rather than vanish because this list has not caught up.
-const FLOW_ORDER: [&str; 3] = ["design", "frontend", "backend"];
 
 /// Where an Add task's reply is collected. Under `board:` so the invalidation
 /// that follows a success drops the reply along with the stale list.
@@ -441,21 +440,26 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 w::error(ui, err);
             }
 
-            shell::divider(ui);
-            resources(
-                ui,
-                project_id,
-                artifacts.map(Vec::as_slice),
-                artifacts_error.as_deref(),
-                page,
-                can_write,
-                attaching,
-                attach_error.as_deref(),
-                requests,
-            );
+            let no_links = artifacts.is_some_and(|a| a.is_empty());
+            if !(no_links && page.attach.is_none() && page.resource_error.is_none() && artifacts_error.is_none()) {
+                shell::divider(ui);
+                resources(
+                    ui,
+                    project_id,
+                    artifacts.map(Vec::as_slice),
+                    artifacts_error.as_deref(),
+                    page,
+                    can_write,
+                    attaching,
+                    attach_error.as_deref(),
+                    requests,
+                );
+            }
 
-            shell::divider(ui);
-            repos(ui, project_id, head, page, can_write, repo_busy, requests);
+            if !(array(head.get("repos")).is_empty() && page.repo_form.is_none() && page.repo_error.is_none()) {
+                shell::divider(ui);
+                repos(ui, project_id, head, page, can_write, repo_busy, requests);
+            }
 
             shell::divider(ui);
             let finished = tasks.iter().filter(|t| is_finished(t)).count();
@@ -531,7 +535,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 &all_labels,
                 label_error.as_deref(),
                 (done, total),
-                flow.as_deref(),
+                artifacts.is_some_and(|a| a.is_empty()),
                 can_write,
                 requests,
             );
@@ -796,7 +800,7 @@ fn rail(
     all_labels: &[Value],
     label_error: Option<&str>,
     (done, total): (i64, i64),
-    flow: Option<&Value>,
+    no_links: bool,
     can_write: bool,
     requests: &mut Vec<Request>,
 ) {
@@ -876,29 +880,11 @@ fn rail(
             faint(ui, "No tasks yet");
             return;
         }
-        let split = flow.map(flow_columns).unwrap_or_default();
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = space::XXS;
-            ui.horizontal(|ui| {
-                ui.set_min_height(size::CONTROL);
-                ui.spacing_mut().item_spacing.x = space::SM;
-                w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::INFO());
-                value(ui, &format!("{done} of {total} done"));
-            });
-            if split.len() > 1 {
-                for d in &split {
-                    let name = str_at(d, "discipline");
-                    let font = egui::FontId::proportional(text::SMALL);
-                    let mut line = egui::text::LayoutJob::default();
-                    line.append(&c::sentence(name), 0.0, egui::TextFormat::simple(font.clone(), colour::TEXT_2()));
-                    line.append(
-                        &format!("{} of {}", num_at(d, "done"), num_at(d, "total")),
-                        space::XS,
-                        egui::TextFormat::simple(font, colour::TEXT_MUTED()),
-                    );
-                    ui.label(line);
-                }
-            }
+        ui.horizontal(|ui| {
+            ui.set_min_height(size::CONTROL);
+            ui.spacing_mut().item_spacing.x = space::SM;
+            w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::INFO());
+            value(ui, &format!("{done} of {total} done"));
         });
     });
 
@@ -945,6 +931,21 @@ fn rail(
             }
         });
     });
+
+    if can_write && no_links && page.attach.is_none() {
+        shell::property(ui, "Resources", |ui| {
+            if w::link(ui, "+ Add link").clicked() {
+                page.attach = Some(Attach::default());
+            }
+        });
+    }
+    if can_write && array(head.get("repos")).is_empty() && page.repo_form.is_none() {
+        shell::property(ui, "Repository", |ui| {
+            if w::link(ui, "+ Add repository").on_hover_text("Where this project\u{2019}s code lives, so an agent knows where to work").clicked() {
+                page.repo_form = Some(RepoForm::default());
+            }
+        });
+    }
 
     let key = str_at(head, "key");
     if !key.is_empty() {
@@ -1485,23 +1486,6 @@ fn description(ui: &mut egui::Ui, body: &str) {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
         super::mrkdwn::show(ui, body, colour::TEXT_2());
     });
-}
-
-/// The disciplines of a flow that have any work, in the usual order.
-fn flow_columns(flow: &Value) -> Vec<&Value> {
-    let mut columns: Vec<&Value> = flow
-        .get("disciplines")
-        .and_then(Value::as_array)
-        .map(|d| d.iter().filter(|d| num_at(d, "total") > 0).collect())
-        .unwrap_or_default();
-    // Usual order first, then whatever else the server reports.
-    columns.sort_by_key(|d| {
-        FLOW_ORDER
-            .iter()
-            .position(|o| *o == str_at(d, "discipline"))
-            .unwrap_or(FLOW_ORDER.len())
-    });
-    columns
 }
 
 // --------------------------------------------------------------------- table

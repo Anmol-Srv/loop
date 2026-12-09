@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use egui_phosphor::regular as icon;
 use serde_json::{json, Value};
 
+use super::home::Quick;
 use super::menus::{task_items, Pick, Viewer};
 use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
@@ -39,6 +40,7 @@ const TABLE: &str = "mytasks:table";
 /// filters change — not every frame.
 const SORTED: &str = "mytasks:sorted";
 const SHOWN: &str = "mytasks:shown";
+const QUICK: &str = "mytasks:quick";
 
 /// What the list is narrowed to. Every field unset is the whole list, so
 /// `Default` is "everything".
@@ -50,6 +52,8 @@ struct State {
     priority: Option<String>,
     /// All Tasks only: an assignee's email.
     owner: Option<String>,
+    department: Option<String>,
+    quick: Option<Quick>,
     /// The archived tasks instead of the live ones.
     archived: bool,
 }
@@ -185,6 +189,11 @@ const COLS_ALL: [Col; 7] = [
 /// An avatar and a first name.
 const COL_OWNER: f32 = 110.0;
 
+pub(super) fn show_all(ctx: &egui::Context, quick: Option<Quick>, owner: Option<String>) {
+    let state = State { quick, owner, ..State::default() };
+    ctx.data_mut(|d| d.insert_temp(Scope::All.id(FILTERS), state));
+}
+
 /// My Tasks: what is assigned to you.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     page(app, ui, Scope::Mine);
@@ -242,9 +251,16 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
             .collect();
         owners.sort_by(|a, b| a.1.cmp(&b.1));
         owners.dedup();
-        (tasks.clone(), order, projects, owners)
+        let mut departments: Vec<(String, String)> = all
+            .iter()
+            .filter_map(|t| str_at(t, "discipline").filter(|d| !d.is_empty()))
+            .map(|d| (d.to_owned(), c::sentence(d)))
+            .collect();
+        departments.sort_unstable();
+        departments.dedup();
+        (tasks.clone(), order, projects, owners, departments)
     });
-    let (tasks, order, projects, owners) = &*sorted;
+    let (tasks, order, projects, owners, departments) = &*sorted;
     let all: &[Value] = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
     // Filings wait in the Inbox until they are taken.
     let rows: Vec<&Value> =
@@ -318,7 +334,16 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
         (0..rows.len()).filter(|&i| keep(rows[i], &state)).collect::<Vec<usize>>()
     });
     let shown: Vec<&Value> = shown_ix.iter().map(|&i| rows[i]).collect();
-    filter_bar(ui, scope, &mut state, &projects, owners, &mut view);
+    if scope == Scope::All && !state.archived {
+        let counts = memo(ui.ctx(), scope.id(QUICK), (key, generation), || {
+            Quick::ALL.map(|q| rows.iter().filter(|t| str_at(t, "status") != Some("dropped") && q.holds(t)).count())
+        });
+        let count = |q: Quick| Quick::ALL.iter().position(|x| *x == q).map_or(0, |i| counts[i]);
+        if let Some(q) = super::home::quick_tabs(ui, state.quick, count) {
+            state.quick = if state.quick == Some(q) { None } else { Some(q) };
+        }
+    }
+    filter_bar(ui, scope, &mut state, &projects, owners, departments, &mut view);
     ui.ctx().data_mut(|d| d.insert_temp(filters_id, state.clone()));
 
     if shown.len() < rows.len() {
@@ -388,6 +413,7 @@ fn filter_bar(
     state: &mut State,
     projects: &[&str],
     owners: &[(String, String)],
+    departments: &[(String, String)],
     view: &mut View,
 ) {
     viz::toolbar(ui, |ui| {
@@ -407,6 +433,7 @@ fn filter_bar(
 
         if scope == Scope::All {
             viz::select(ui, "Anyone", owners, &mut state.owner);
+            viz::select(ui, "All departments", departments, &mut state.department);
         }
 
         if viz::filter(ui, "Archived", state.archived, false).clicked() {
@@ -449,6 +476,16 @@ fn keep(t: &Value, state: &State) -> bool {
     }
     if let Some(o) = &state.owner {
         if str_at(t, "assigneeEmail") != Some(o.as_str()) {
+            return false;
+        }
+    }
+    if let Some(d) = &state.department {
+        if str_at(t, "discipline") != Some(d.as_str()) {
+            return false;
+        }
+    }
+    if let Some(q) = state.quick {
+        if !q.holds(t) {
             return false;
         }
     }

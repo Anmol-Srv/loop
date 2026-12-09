@@ -37,7 +37,6 @@ use super::agents::AGENTS_KEY;
 use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
 use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROSE_W};
-use crate::desktop::design::agent::{self as face, Presence};
 use crate::desktop::design::{
     avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
@@ -533,6 +532,9 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
     // The rail cannot hold `net` — the content column has it — so it reports
     // what was asked for and the request is made once both closures are gone.
     let mut from_rail: Option<Ask> = None;
+    let no_resources = net.shared(ARTIFACTS_KEY).as_deref().and_then(Value::as_array).is_some_and(Vec::is_empty)
+        && task.get("files").and_then(Value::as_array).is_none_or(Vec::is_empty)
+        && local.prompt.is_none();
     let busy = local.patching || local.attaching || local.saving || local.agent_busy.is_some();
     let people = net.shared(PEOPLE_KEY).filter(|_| can_write);
     let people: &[Value] = people
@@ -653,6 +655,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
                     .and_then(Value::as_array)
                     .map_or(&[], Vec::as_slice),
                 private,
+                no_resources,
             };
             from_rail = rail(ui, &task, &ctx, &mut open_project);
         },
@@ -667,6 +670,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             start_move(net, task_id, &status, next, local);
         }
         Some(Ask::NewLabel(body)) => net.post(NEW_LABEL_KEY, "/api/user/labels", body),
+        Some(Ask::AddLink) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
         Some(Ask::Details(mut body)) => {
             if let Some(ids) = body.get("labelIds").and_then(Value::as_array) {
                 local.labels = Some(
@@ -1202,6 +1206,7 @@ enum Ask {
     Move(&'static str),
     Details(Value),
     NewLabel(Value),
+    AddLink,
 }
 
 /// What the rail needs to know about the viewer and the page.
@@ -1226,6 +1231,7 @@ struct Rail<'a> {
     /// The viewer's own folders, for the picker a project-less task offers.
     folders: &'a [Value],
     private: bool,
+    no_resources: bool,
 }
 
 /// The ids of the labels a task wears.
@@ -1297,28 +1303,6 @@ fn rail(
         viz::value_select(ui, &current, &options, &mut slot);
         if let Some(p) = slot.and_then(|s| s.parse::<i64>().ok()) {
             ask = Some(Ask::Details(json!({ "priority": p })));
-        }
-    });
-
-    // What finishing means: a PR to ship (or a design to hand off), or no
-    // change at all — then the track ends at Done and nothing needs a PR.
-    let needs_change = task.get("needsChange").and_then(Value::as_bool).unwrap_or(true);
-    let (yes, no) = match r.track {
-        Track::Design => ("Needs handoff", "No design change"),
-        Track::Eng => ("Needs PR", "No code change"),
-    };
-    shell::property(ui, "Delivers", |ui| {
-        let current = if needs_change { yes } else { no };
-        if !r.can_write || r.busy {
-            value(ui, current);
-            return;
-        }
-        let other = if needs_change { ("false".to_owned(), no.to_owned()) } else { ("true".to_owned(), yes.to_owned()) };
-        let mut slot: Option<String> = None;
-        viz::value_select(ui, current, &[other], &mut slot)
-            .on_hover_text("Without a change, the task ends at Done: no PR, no ship, and an agent submits with a summary.");
-        if let Some(v) = slot {
-            ask = Some(Ask::Details(json!({ "needsChange": v == "true" })));
         }
     });
 
@@ -1404,53 +1388,11 @@ fn rail(
         }
     }
 
-    if let Some(d) = task.get("delegate").filter(|d| d.is_object()) {
-        let state = str_of(d, "state").unwrap_or("handed_off");
-        shell::property(ui, "Delegate", |ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            let name = str_of(d, "name").unwrap_or("Agent");
-            let seed = str_of(d, "id").unwrap_or(name);
-            face::avatar(ui, seed, face::SM, Presence::of(state, str_of(d, "lastSeenAt")), name);
-            let owner = str_of(d, "ownerName").or_else(|| str_of(task, "assigneeName")).unwrap_or("its owner");
-            let mut who = format!("{}\u{2019}s agent", owner.split_whitespace().next().unwrap_or(owner));
-            if let Some(rt) = str_of(d, "runtime") {
-                who += &format!(" \u{00B7} {}", super::agents::runtime_label(rt));
-            }
-            let label = egui::Label::new(RichText::new(name).size(text::SMALL).color(colour::TEXT())).truncate();
-            match str_of(d, "id").filter(|_| r.private) {
-                Some(id) => {
-                    let link = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(who);
-                    link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, format!("Open {name}")));
-                    if link.clicked() {
-                        super::agents::open(id);
-                    }
-                }
-                None => {
-                    ui.add(label).on_hover_text(who);
-                }
-            }
-        });
-        shell::property(ui, "Last seen", |ui| match str_of(d, "lastSeenAt") {
-            Some(at) => {
-                value(ui, &ago(at)).on_hover_text(exact(at));
-            }
-            None => faint(ui, "Not yet"),
-        });
+    if task.get("delegate").is_some_and(Value::is_object) {
         if r.private {
             session::session_property(ui, task);
         }
     }
-
-    shell::property(ui, "Department", |ui| {
-        match str_of(task, "discipline").filter(|d| !d.is_empty()) {
-            // The same chip a department wears in every table, not the
-            // monospace tag it used to be here alone.
-            Some(d) => {
-                c::discipline(ui, d);
-            }
-            None => faint(ui, "\u{2014}"),
-        }
-    });
 
     shell::property(ui, "Project", |ui| {
         let name = str_of(task, "projectName").filter(|p| !p.is_empty());
@@ -1585,11 +1527,14 @@ fn rail(
         }
     });
 
-    if let Some(created) = str_of(task, "createdAt") {
-        shell::property(ui, "Created", |ui| {
-            value(ui, &ago(created)).on_hover_text(exact(created));
+    if r.no_resources && r.can_write {
+        shell::property(ui, "Resources", |ui| {
+            if w::link(ui, "+ Add link").on_hover_text("Or drop files on the page").clicked() {
+                ask = Some(Ask::AddLink);
+            }
         });
     }
+
     // No row at all rather than an em dash: an unfinished task has no done
     // date, and a blank line for it is a fact about nothing.
     if let Some(done) = str_of(task, "doneAt") {
@@ -2038,6 +1983,11 @@ fn resources(
     // Code, then design, then everything else; newest first within a kind.
     links.sort_by_key(|r| KIND_ORDER.iter().position(|k| Some(*k) == str_of(r, "kind")).unwrap_or(KIND_ORDER.len()));
     let files: &[Value] = task.get("files").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let uploading = local.intake.working() > 0
+        || QUEUE.with(|q| q.borrow().current.iter().chain(&q.borrow().waiting).any(|(t, _)| t == task_id));
+    if links.is_empty() && files.is_empty() && local.prompt.is_none() && local.resource_error.is_none() && !uploading {
+        return;
+    }
 
     let mut add = false;
     let mut pick = false;

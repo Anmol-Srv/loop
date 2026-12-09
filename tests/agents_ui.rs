@@ -363,7 +363,7 @@ fn team_leaves_agent_questions_and_reviews_to_the_inbox() {
     let p = page(&app, &fixtures, Tab::Home, None, 1440.0, false);
     assert!(p.harness.query_by_label_contains("Hermes asks").is_none());
     assert!(p.harness.query_by_label("Review").is_none());
-    assert!(p.harness.query_by_label("Lead list pagination").is_some());
+    assert!(p.harness.query_all_by_label("Team").next().is_some());
 }
 
 // -------------------------------------------------------------------- renders
