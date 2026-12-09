@@ -1118,7 +1118,6 @@ fn description(ui: &mut egui::Ui, task: &Value) {
     ui.add_space(space::MD);
     let body = str_of(task, "body").unwrap_or("").trim();
     if body.is_empty() {
-        w::caption(ui, "No description");
         return;
     }
     ui.scope(|ui| {

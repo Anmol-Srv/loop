@@ -211,8 +211,6 @@ const KINDS: [(&str, &str, &str); 4] = [
     ("link", "Link", "https://\u{2026}"),
 ];
 
-/// The task table's slices. Open work is the default: it is what someone
-/// opening a project is there to chase.
 const TABS: [&str; 4] = ["Open work", "Finished", "All", "Archived"];
 const ARCHIVED_TAB: usize = 3;
 
