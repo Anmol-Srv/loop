@@ -47,6 +47,7 @@ const ACCOUNT_AVATAR: f32 = 48.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     Account,
+    Autopilot,
     Appearance,
     Folders,
     Members,
@@ -285,6 +286,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         Section::Appearance => appearance_section(ui),
+        Section::Autopilot => {
+            let net = app.net.as_mut().expect("signed in");
+            super::autopilot::section(ui, net, is_admin);
+        }
         Section::Folders => {
             let net = app.net.as_mut().expect("signed in");
             folders_section(ui, net, &mut app.settings, can_write);
@@ -312,6 +317,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 fn nav_sections(is_admin: bool) -> Vec<(&'static str, &'static str, Section)> {
     let mut v = vec![
         (icon::USER_CIRCLE, "Account", Section::Account),
+        (icon::LIGHTNING, "Autopilot", Section::Autopilot),
         (icon::CIRCLE_HALF, "Appearance", Section::Appearance),
         (icon::FOLDER_SIMPLE, "Folders", Section::Folders),
     ];
@@ -354,6 +360,7 @@ fn sidebar(ui: &mut egui::Ui, section: Section, is_admin: bool) -> Option<Sectio
 fn section_title(s: Section) -> &'static str {
     match s {
         Section::Account => "Account",
+        Section::Autopilot => "Autopilot",
         Section::Appearance => "Appearance",
         Section::Folders => "Folders",
         Section::Members => "Members",
@@ -365,6 +372,7 @@ fn section_title(s: Section) -> &'static str {
 fn section_subtitle(s: Section) -> &'static str {
     match s {
         Section::Account => "Your identity, and where you're signed in.",
+        Section::Autopilot => "What Loop does on its own, so only real decisions reach you.",
         Section::Appearance => "How Loop looks on this Mac.",
         Section::Folders => "Where your agent works when a task has no project.",
         Section::Members => "Who's on the team, and their access.",

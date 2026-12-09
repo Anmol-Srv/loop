@@ -1,5 +1,6 @@
 pub mod agent_session;
 pub mod agents;
+pub mod autopilot;
 pub mod agent_page;
 pub mod board;
 pub mod bulk;
