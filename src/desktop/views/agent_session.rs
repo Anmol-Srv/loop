@@ -506,7 +506,6 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
     items.sort_by(|a, b| b.0.cmp(&a.0));
 
     if items.is_empty() {
-        w::caption(ui, "Nothing yet \u{2014} notes, an agent\u{2019}s updates, plans and questions land here, newest first.");
         return;
     }
 

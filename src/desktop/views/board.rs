@@ -30,7 +30,7 @@ use super::projects::{
 };
 use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
-    avatar, cards as c, colour, glyph, motion, radius, shell, size, space, status_label, text, theme,
+    agent as face, avatar, cards as c, colour, glyph, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
 };
 use crate::desktop::net::{memo, Net};
@@ -1382,9 +1382,10 @@ fn repo_row(ui: &mut egui::Ui, row: &Value, page: &mut Page, can_write: bool, bu
                 egui::FontId::proportional(text::SMALL),
                 colour::TEXT_MUTED(),
             );
-            let (l, _) = ui.allocate_exact_size(egui::vec2(12.0, size::CONTROL), egui::Sense::hover());
+            let (l, lock) = ui.allocate_exact_size(egui::vec2(12.0, size::CONTROL), egui::Sense::hover());
             glyph::lock(ui.painter(), egui::pos2(l.center().x, mid), 10.0, colour::TEXT_MUTED());
-            ui.label(RichText::new("Only you see this").size(text::CAPTION).color(colour::TEXT_MUTED()));
+            lock.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, face::PRIVATE));
+            lock.on_hover_text(face::PRIVATE);
             field
         })
         .inner;

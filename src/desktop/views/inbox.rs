@@ -461,6 +461,9 @@ fn list_pane(
                     View::Snoozed => counts.snoozed,
                     View::Settled => counts.settled,
                 };
+                if v != View::Inbox && v != view && count == 0 {
+                    continue;
+                }
                 if super::home::count_tab(ui, v.title(), count, v == view, false).clicked() && v != view {
                     open(v);
                 }
@@ -544,21 +547,6 @@ fn list_pane(
             if viz::menu_item(ui, "Copy title", false, None) {
                 ui.ctx().copy_text(str_at(r, "title").to_owned());
             }
-        });
-    }
-    if view == View::Inbox {
-        ui.add_space(space::LG);
-        ui.horizontal(|ui| {
-            ui.add_space(space::SM);
-            let row = rows.iter().find(|r| Some(str_at(r, "taskId")) == selected);
-            let hint = match row.filter(|r| flag(r, "pending")).map(|r| str_at(r, "kind")) {
-                Some("filing") if bar.is_none() => {
-                    "J K to move \u{00B7} A accept \u{00B7} D dismiss \u{00B7} S snooze \u{00B7} Enter opens"
-                }
-                Some(_) => "J K to move \u{00B7} S snooze \u{00B7} Enter opens",
-                None => "J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens",
-            };
-            w::caption(ui, hint);
         });
     }
     bulk.or(act)
