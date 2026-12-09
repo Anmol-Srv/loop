@@ -896,16 +896,17 @@ fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response
     let response = motion::operable(ui, response, radius::SM as f32);
     let hot = response.hovered() || response.has_focus();
     let fill = motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
+    let turn = motion::to(ui, response.id.with("turn"), open, motion::FAST);
     let p = ui.painter();
     if fill != colour::TRANSPARENT() {
         p.rect_filled(rect, radius::SM as f32, fill);
     }
     let mut x = rect.left() + space::SM;
-    p.text(
+    crate::desktop::design::glyph::caret(
+        p,
         egui::pos2(x + space::SM, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        if open { icon::CARET_DOWN } else { icon::CARET_RIGHT },
-        egui::FontId::proportional(text::SMALL),
+        text::SMALL,
+        turn,
         if hot { colour::TEXT_2() } else { colour::TEXT_FAINT() },
     );
     x += space::LG + space::XS;

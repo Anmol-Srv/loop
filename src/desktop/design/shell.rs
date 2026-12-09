@@ -108,10 +108,12 @@ pub fn sidebar(
                 // and its hover text carries the shortcut.
                 let item = NavItem::new(egui_phosphor::regular::MAGNIFYING_GLASS, "Search (\u{2318}K)", false);
                 ui.add_space(space::XS);
-                search = nav_item(ui, &item, true).clicked();
+                search = nav_item(ui, &item, true, false).clicked();
                 ui.add_space(space::SM);
             }
 
+            let pill = ui.painter().add(egui::Shape::Noop);
+            let mut selected_rect: Option<egui::Rect> = None;
             for (g, group) in groups.iter().enumerate() {
                 if !narrow && !group.label.is_empty() {
                     ui.add_space(space::SM);
@@ -124,8 +126,13 @@ pub fn sidebar(
                     ui.add_space(space::XXS);
                 }
                 for (i, item) in group.items.iter().enumerate() {
-                    if nav_item(ui, item, narrow).clicked() {
+                    let resp = nav_item(ui, item, narrow, false);
+                    if item.selected {
+                        selected_rect = Some(resp.rect);
+                    }
+                    if resp.clicked() {
                         clicked = Some((g, i));
+                        note_nav_click(ui);
                     }
                 }
                 ui.add_space(space::SM);
@@ -144,15 +151,62 @@ pub fn sidebar(
                 if !tail.is_empty() {
                     ui.add_space(space::SM);
                     for (i, item) in tail.iter().enumerate().rev() {
-                        if nav_item(ui, item, narrow).clicked() {
+                        let resp = nav_item(ui, item, narrow, false);
+                        if item.selected {
+                            selected_rect = Some(resp.rect);
+                        }
+                        if resp.clicked() {
                             clicked = Some((groups.len(), i));
+                            note_nav_click(ui);
                         }
                     }
                 }
             });
+
+            if let Some(target) = selected_rect {
+                let ctx = ui.ctx().clone();
+                let id = egui::Id::new("shell:nav-pill");
+                let clicked_recently = ctx
+                    .data(|d| d.get_temp::<u64>(id.with("clicked")))
+                    .is_some_and(|p| p + 2 >= ctx.cumulative_pass_nr());
+                if !clicked_recently {
+                    super::motion::snap(&ctx, id, target.top());
+                }
+                let top = super::motion::toward(&ctx, id, target.top(), 0.18, super::motion::ease_in_out);
+                let rect = egui::Rect::from_min_size(egui::pos2(target.left(), top), target.size());
+                ui.painter().set(pill, egui::Shape::rect_filled(rect, radius::SM as f32, colour::SURFACE_ACTIVE()));
+            }
         });
 
     (clicked, search, switcher.expect("drawn above"))
+}
+
+fn note_nav_click(ui: &Ui) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("shell:nav-pill").with("clicked"), pass));
+}
+
+fn badge_pop(ctx: &egui::Context, label: &str, badge: usize) -> Option<(f32, f32)> {
+    let id = egui::Id::new(("nav-badge", label));
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
+    let (last, last_pass) = ctx.data(|d| d.get_temp::<(usize, u64)>(id)).unwrap_or((badge, pass));
+    ctx.data_mut(|d| d.insert_temp(id, (badge, pass)));
+    if badge > last && last_pass + 1 >= pass && !super::motion::still(ctx) {
+        ctx.data_mut(|d| d.insert_temp(id.with("pop"), now));
+    }
+    let start = ctx.data(|d| d.get_temp::<f64>(id.with("pop")))?;
+    let age = (now - start) as f32;
+    if age >= 0.5 {
+        return None;
+    }
+    ctx.request_repaint();
+    let scale = if age < 0.32 {
+        1.0 + 0.18 * (std::f32::consts::PI * super::motion::ease_out(age / 0.32)).sin()
+    } else {
+        1.0
+    };
+    Some((scale, super::motion::ease_out(age / 0.5)))
 }
 
 /// The product mark: the orange loop, in its own colours on either palette,
@@ -313,10 +367,10 @@ fn search_button(ui: &mut Ui, rect: egui::Rect) -> Response {
 /// One sidebar row, for a sidebar that is not the app's own — the Settings
 /// window's section list — so both sidebars are the same component.
 pub fn nav_row(ui: &mut Ui, item: &NavItem<'_>) -> Response {
-    nav_item(ui, item, false)
+    nav_item(ui, item, false, true)
 }
 
-fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
+fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool, own_pill: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), size::NAV_ROW),
         egui::Sense::click(),
@@ -332,21 +386,25 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
     let response = super::motion::operable(ui, response, radius::SM as f32);
 
     let r = radius::SM as f32;
-    // The selected pill eases in, so switching tabs reads as one surface
-    // moving rather than two surfaces blinking.
-    let sel = super::motion::to(ui, response.id.with("sel"), item.selected, super::motion::BASE);
     let hov = super::motion::to(
         ui,
         response.id.with("hov"),
         response.hovered() || response.has_focus(),
         super::motion::FAST,
     );
-    let p = ui.painter();
-    if sel > 0.001 {
-        p.rect_filled(rect, r, colour::SURFACE_ACTIVE().gamma_multiply(sel));
-    } else if hov > 0.001 {
-        p.rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
+    if own_pill {
+        let sel = super::motion::to(ui, response.id.with("sel"), item.selected, super::motion::BASE);
+        let p = ui.painter();
+        if sel > 0.001 {
+            p.rect_filled(rect, r, colour::SURFACE_ACTIVE().gamma_multiply(sel));
+        } else if hov > 0.001 {
+            p.rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
+        }
+    } else if !item.selected && hov > 0.001 {
+        ui.painter().rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
     }
+    let pop = if item.badge > 0 { badge_pop(ui.ctx(), item.label, item.badge) } else { None };
+    let (pop_scale, pop_ring) = pop.unwrap_or((1.0, 0.0));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -369,7 +427,15 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
         // No room for the number: an accent dot says something waits here,
         // and the hover says how much.
         if item.badge > 0 {
-            p.circle_filled(rect.center() + egui::vec2(space::SM, -space::SM), 3.5, colour::ACCENT());
+            let dot = rect.center() + egui::vec2(space::SM, -space::SM);
+            p.circle_filled(dot, 3.5 * pop_scale, colour::ACCENT());
+            if pop.is_some() {
+                p.circle_stroke(
+                    dot,
+                    3.5 + 6.0 * pop_ring,
+                    egui::Stroke::new(1.5, colour::ACCENT().gamma_multiply(0.5 * (1.0 - pop_ring))),
+                );
+            }
             return response.on_hover_text(format!("{} \u{00B7} {}", item.label, item.badge));
         }
         return response.on_hover_text(item.label);
@@ -395,7 +461,7 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
         Some((
             p.layout_no_wrap(
                 item.badge.to_string(),
-                egui::FontId::proportional(text::CAPTION),
+                egui::FontId::proportional(text::CAPTION * pop_scale),
                 colour::ON_ACCENT(),
             ),
             true,
@@ -429,14 +495,22 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
 
     match trailing {
         Some((galley, true)) => {
-            let w = galley.size().x + space::MD;
+            let w = galley.size().x + space::MD * pop_scale;
             let badge = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - space::SM - w / 2.0, rect.center().y),
-                egui::vec2(w, size::BADGE_H),
+                egui::pos2(rect.right() - space::SM - w / pop_scale / 2.0, rect.center().y),
+                egui::vec2(w, size::BADGE_H * pop_scale),
             );
             // The accent, as the comment above promises: white on the
             // danger red it used to be was 2.6:1.
             p.rect_filled(badge, radius::PILL as f32, colour::ACCENT());
+            if pop.is_some() {
+                p.rect_stroke(
+                    badge.expand(6.0 * pop_ring),
+                    radius::PILL as f32,
+                    egui::Stroke::new(1.5, colour::ACCENT().gamma_multiply(0.5 * (1.0 - pop_ring))),
+                    egui::StrokeKind::Outside,
+                );
+            }
             p.galley(badge.center() - galley.size() / 2.0, galley, colour::ON_ACCENT());
         }
         Some((galley, false)) => {

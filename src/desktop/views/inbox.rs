@@ -4,7 +4,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Utc, Week
 use egui_phosphor::regular as icon;
 use serde_json::{json, Value};
 
-use crate::desktop::design::{colour, motion, radius, shell, size, space, status_label, text, theme, viz, widgets as w};
+use crate::desktop::design::{colour, glyph, motion, radius, shell, size, space, status_label, text, theme, viz, widgets as w};
 use crate::desktop::net::Net;
 use crate::desktop::App;
 
@@ -67,6 +67,7 @@ struct State {
     selected: Option<String>,
     sent: bool,
     put_away: Option<(usize, Value, View)>,
+    leaving: Vec<(usize, Value, f64)>,
 }
 
 thread_local! {
@@ -107,6 +108,36 @@ pub fn counts(net: &mut Net) -> Counts {
     }
 }
 
+fn leave(ctx: &egui::Context, net: &Net, id: &str) {
+    let keyed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+    if keyed || motion::still(ctx) {
+        return;
+    }
+    let Some((at, row)) = net
+        .data(View::Inbox.key())
+        .and_then(|d| d.get("items"))
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().position(|i| str_at(i, "taskId") == id).map(|at| (at, a[at].clone())))
+    else {
+        return;
+    };
+    let now = ctx.input(|i| i.time);
+    STATE.with(|s| s.borrow_mut().leaving.push((at, row, now)));
+}
+
+fn ghost_row(ui: &mut egui::Ui, r: &Value, view: View, age: f32) {
+    let slide = motion::ease_out((age / 0.14).clamp(0.0, 1.0));
+    let fold = motion::ease_in_out(((age - 0.10) / 0.18).clamp(0.0, 1.0));
+    let h = ROW_H * (1.0 - fold);
+    let (slot, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let face = egui::Rect::from_min_size(slot.min + egui::vec2(-16.0 * slide, 0.0), egui::vec2(slot.width(), ROW_H));
+    let mut ghost = ui.new_child(egui::UiBuilder::new().id_salt(("leaving", str_at(r, "taskId"))).max_rect(face));
+    ghost.set_clip_rect(slot.intersect(ui.clip_rect()));
+    ghost.set_opacity(1.0 - slide);
+    ghost.disable();
+    let _ = row(&mut ghost, r, view, false, false);
+}
+
 pub(super) fn handled(net: &mut Net, id: &str) {
     settle(net, vec![id.to_owned()]);
 }
@@ -138,6 +169,7 @@ fn snooze(net: &mut Net, ids: Vec<String>, until: DateTime<Utc>) {
 }
 
 pub fn undo(net: &mut Net, id: String) {
+    STATE.with(|s| s.borrow_mut().leaving.retain(|(_, r, _)| str_at(r, "taskId") != id));
     let Some((at, row, went)) = STATE.with(|s| s.borrow_mut().put_away.take_if(|(_, r, _)| str_at(r, "taskId") == id)) else {
         return restore(net, vec![id]);
     };
@@ -354,6 +386,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let mut from_list = None;
     let mut from_bar = None;
     let settled_down = rows.is_empty() && error.is_none() && !(loading && data.is_none());
+    let clear_age = match view {
+        View::Inbox if data.is_some() && error.is_none() => motion::cleared(&ctx, "inbox", rows.len()),
+        _ => None,
+    };
     if wide {
         shell::split(
             ui,
@@ -361,7 +397,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             |ui| {
                 let Some(id) = selected.as_deref() else {
                     if settled_down {
-                        empty(ui, view);
+                        empty(ui, view, clear_age);
                     }
                     return;
                 };
@@ -384,7 +420,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     other => other,
                 });
             if settled_down {
-                empty(ui, view);
+                empty(ui, view, clear_age);
             }
         });
     }
@@ -409,12 +445,14 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             Some(id)
         }
         Some(Act::Settle(id)) => {
+            leave(&ctx, net, &id);
             let n = next(&id);
             w::popup(&ctx, w::Popup::new(w::PopTone::Ok, "Settled.").undo(id.clone()));
             settle(net, vec![id]);
             n
         }
         Some(Act::Snooze(id, until)) => {
+            leave(&ctx, net, &id);
             let n = next(&id);
             w::popup(&ctx, w::Popup::new(w::PopTone::Ok, format!("Snoozed until {}.", when(until))).undo(id.clone()));
             snooze(net, vec![id], until);
@@ -517,7 +555,19 @@ fn list_pane(
             act = Some(Act::Select(TEAM.to_owned()));
         }
     }
-    if rows.is_empty() {
+    let now = ui.ctx().input(|i| i.time);
+    let ghosts: Vec<(usize, Value, f64)> = match view {
+        View::Inbox => STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.leaving.retain(|(_, _, t)| now - t < 0.28);
+            s.leaving.clone()
+        }),
+        _ => Vec::new(),
+    };
+    if !ghosts.is_empty() {
+        ui.ctx().request_repaint();
+    }
+    if rows.is_empty() && ghosts.is_empty() {
         if loading {
             ui.add_space(space::SM);
             w::loading(ui, &format!("Loading your {}", view.title().to_lowercase()));
@@ -527,7 +577,10 @@ fn list_pane(
 
     let today = Local::now().date_naive();
     let mut heading: Option<&str> = None;
-    for r in rows {
+    for (i, r) in rows.iter().enumerate() {
+        for (_, gone, t) in ghosts.iter().filter(|(at, _, _)| *at == i) {
+            ghost_row(ui, gone, view, (now - t) as f32);
+        }
         if view == View::Inbox {
             let day = stamp(str_at(r, "at")).map(|t| t.with_timezone(&Local).date_naive());
             let group = if day == Some(today) { "Today" } else { "Earlier" };
@@ -573,6 +626,9 @@ fn list_pane(
                 ui.ctx().copy_text(str_at(r, "title").to_owned());
             }
         });
+    }
+    for (_, gone, t) in ghosts.iter().filter(|(at, _, _)| *at >= rows.len()) {
+        ghost_row(ui, gone, view, (now - t) as f32);
     }
     bulk.or(act)
 }
@@ -898,7 +954,7 @@ fn short_age(raw: &str) -> String {
     }
 }
 
-fn empty(ui: &mut egui::Ui, view: View) {
+fn empty(ui: &mut egui::Ui, view: View, age: Option<f32>) {
     ui.add_space(space::XXL * 2.0);
     let (title, detail) = match view {
         View::Inbox => (
@@ -908,11 +964,35 @@ fn empty(ui: &mut egui::Ui, view: View) {
         View::Snoozed => ("Nothing snoozed.", "Press S on an Inbox row to bring it back at a time you pick."),
         View::Settled => ("Nothing settled yet.", "Rows you settle wait here, and come back to the Inbox on news."),
     };
+    let phase = |from: f32, len: f32| age.map_or(1.0, |a| motion::ease_out(((a - from) / len).clamp(0.0, 1.0)));
     ui.vertical_centered(|ui| {
         ui.set_max_width(420.0);
-        ui.label(egui::RichText::new(title).size(text::HEADING).family(egui::FontFamily::Name(theme::SEMIBOLD.into())).color(colour::TEXT()));
+        if view == View::Inbox {
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+            let c = slot.center();
+            let p = ui.painter();
+            let grown = age.map_or(1.0, |a| 0.85 + 0.15 * egui::emath::easing::back_out((a / 0.36).clamp(0.0, 1.0)));
+            if let Some(a) = age.filter(|a| *a >= 0.10) {
+                let inks = [colour::OK(), colour::ACCENT(), colour::INFO(), colour::WARN()];
+                glyph::burst(p, c, &inks, 10, (22.0, 54.0), 2.2, motion::ease_out(((a - 0.10) / 0.60).clamp(0.0, 1.0)));
+            }
+            p.circle_filled(c, 22.0 * grown, colour::OK().gamma_multiply(0.16));
+            glyph::tick_partial(p, c, 22.0, colour::OK(), phase(0.12, 0.28));
+            ui.add_space(space::MD);
+        }
+        let rise = phase(0.16, 0.24);
+        ui.scope(|ui| {
+            ui.set_opacity(rise);
+            ui.add_space(8.0 * (1.0 - rise));
+            ui.label(egui::RichText::new(title).size(text::HEADING).family(egui::FontFamily::Name(theme::SEMIBOLD.into())).color(colour::TEXT()));
+        });
         ui.add_space(space::XS);
-        ui.label(egui::RichText::new(detail).size(text::SMALL).color(colour::TEXT_MUTED()));
+        let rise = phase(0.22, 0.24);
+        ui.scope(|ui| {
+            ui.set_opacity(rise);
+            ui.add_space(8.0 * (1.0 - rise));
+            ui.label(egui::RichText::new(detail).size(text::SMALL).color(colour::TEXT_MUTED()));
+        });
     });
 }
 

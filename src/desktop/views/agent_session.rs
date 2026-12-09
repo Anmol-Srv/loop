@@ -144,7 +144,7 @@ pub(super) fn show(ui: &mut egui::Ui, net: &mut Net, s: &Session, st: &mut State
     if !(asks && s.private) {
         let (steps, current, complete) = stages(state, s, owner_first);
         let tone = if asks { colour::ASK() } else { colour::INFO() };
-        face::stepper(ui, &steps, current, complete, tone);
+        face::stepper(ui, &str_of(s.task, "id").unwrap_or_default(), &steps, current, complete, tone);
     }
     if !asks {
         ui.add_space(space::MD);

@@ -1187,8 +1187,8 @@ pub(super) fn dialog(
     width: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> egui::ModalResponse<()> {
-    egui::Modal::new(egui::Id::new(id))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .backdrop_color(egui::Color32::TRANSPARENT)
         .frame(
             egui::Frame::new()
                 .fill(colour::SURFACE())
@@ -1199,7 +1199,11 @@ pub(super) fn dialog(
         .show(ctx, |ui| {
             ui.set_width(width);
             add(ui);
-        })
+        });
+    let t = crate::desktop::design::motion::grow(ctx, modal.response.layer_id, ctx.content_rect().center(), 0.96, 0.20);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new((id, "scrim"))))
+        .rect_filled(ctx.content_rect(), 0.0, colour::CANVAS().gamma_multiply(0.7 * t));
+    modal
 }
 
 pub(super) fn heading(ui: &mut egui::Ui, s: &str) {
@@ -1226,7 +1230,7 @@ fn connect_steps(at: usize, done: bool) -> impl FnOnce(&mut egui::Ui) {
             label: l.into(),
             when: None,
         });
-        face::stepper(ui, &steps, at, done, colour::INFO());
+        face::stepper(ui, "agents:connect", &steps, at, done, colour::INFO());
     }
 }
 

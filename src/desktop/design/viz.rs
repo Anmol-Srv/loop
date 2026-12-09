@@ -466,6 +466,14 @@ fn menu_frame() -> egui::Frame {
         .inner_margin(egui::Margin::same(space::XS as i8))
 }
 
+fn grow_menu<R>(ctx: &egui::Context, shown: &Option<egui::InnerResponse<R>>, trigger: egui::Rect) {
+    let Some(r) = shown else { return };
+    let menu = r.response.rect;
+    let x = trigger.center().x.clamp(menu.left(), menu.right());
+    let origin = if menu.top() >= trigger.center().y { egui::pos2(x, menu.top()) } else { egui::pos2(x, menu.bottom()) };
+    super::motion::grow(ctx, r.response.layer_id, origin, 0.97, 0.15);
+}
+
 /// One row of a menu.
 ///
 /// `check` picks which indicator the row carries: a checkbox on the left for a
@@ -614,7 +622,7 @@ fn select_styled(
         .unwrap_or_else(|| any.to_owned());
 
     let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet, lead);
-    egui::Popup::menu(&response)
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())
         .width(response.rect.width().max(MENU_MIN_W))
@@ -640,6 +648,7 @@ fn select_styled(
                 }
             }
         });
+    grow_menu(ui.ctx(), &menu, response.rect);
     response
 }
 
@@ -874,6 +883,7 @@ pub fn tag_picker(
                 ui.close();
             }
         });
+    grow_menu(ui.ctx(), &shown, trigger.rect);
     if shown.is_none() {
         ui.data_mut(|d| d.remove::<TagSearch>(state_id));
     }
@@ -944,32 +954,37 @@ pub fn more(ui: &mut Ui, items: impl FnOnce(&mut Ui)) -> Response {
     let response =
         if open { response } else { response.on_hover_text("More actions \u{2014} or right-click any row") };
 
-    egui::Popup::menu(&response)
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::BOTTOM_END)
         .gap(space::XS)
         .frame(menu_frame())
         .width(ACTION_MENU_W)
         .show(|ui| menu_body(ui, items));
+    grow_menu(ui.ctx(), &menu, response.rect);
     response
 }
 
 /// The action menu, opened at the pointer by a right-click on `response`.
 /// True while it is open, so a row can stay lit under it.
 pub fn context_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::context_menu(response)
+    let menu = egui::Popup::context_menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(menu_frame())
         .width(ACTION_MENU_W)
-        .show(|ui| menu_body(ui, items))
-        .is_some()
+        .show(|ui| menu_body(ui, items));
+    if let Some(r) = &menu {
+        let corner = egui::Rect::from_min_size(r.response.rect.left_top(), egui::Vec2::ZERO);
+        grow_menu(&response.ctx, &menu, corner);
+    }
+    menu.is_some()
 }
 
 /// The action menu, opened under `response` by a click on it — a control
 /// that is itself a menu (a split button's caret, a chip that picks). Escape
 /// or a click outside closes it.
 pub fn click_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::menu(response)
+    let menu = egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(space::XS)
         .frame(menu_frame())
@@ -979,14 +994,15 @@ pub fn click_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
                 ui.close();
             }
             menu_body(ui, items)
-        })
-        .is_some()
+        });
+    grow_menu(&response.ctx, &menu, response.rect);
+    menu.is_some()
 }
 
 /// `click_menu`, opening upward from `response` at `width` — for a control at
 /// the foot of the window, where a menu dropped below would fall off it.
 pub fn menu_above(response: &Response, width: f32, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::menu(response)
+    let menu = egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::TOP_START)
         .gap(space::XS)
@@ -997,8 +1013,9 @@ pub fn menu_above(response: &Response, width: f32, items: impl FnOnce(&mut Ui)) 
                 ui.close();
             }
             menu_body(ui, items)
-        })
-        .is_some()
+        });
+    grow_menu(&response.ctx, &menu, response.rect);
+    menu.is_some()
 }
 
 fn menu_body(ui: &mut Ui, items: impl FnOnce(&mut Ui)) {
@@ -1388,7 +1405,7 @@ pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>
         ui.ctx().data(|d| d.get_temp(month_id)).unwrap_or_else(|| first_of(value.unwrap_or(today)));
 
     let mut picked: Option<Option<NaiveDate>> = None;
-    egui::Popup::menu(&response)
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(menu_frame())
         .width(DAY * 7.0)
@@ -1463,6 +1480,7 @@ pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>
                 ui.close();
             }
         });
+    grow_menu(ui.ctx(), &menu, response.rect);
     ui.ctx().data_mut(|d| d.insert_temp(month_id, month));
 
     if let Some(new) = picked {
