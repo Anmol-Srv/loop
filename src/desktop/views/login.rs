@@ -321,7 +321,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                             // code already says what to do in its own words.
                             if !first_time && err.contains("incorrect") {
                                 ui.add_space(space::XS);
-                                w::caption(ui, "Check both and try again. New here? Use a setup code below.");
+                                w::caption(ui, "Check both and try again. New here? Choose \u{201c}First time here?\u{201d} below.");
                             }
                         }
 

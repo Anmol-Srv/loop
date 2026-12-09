@@ -96,7 +96,7 @@ const BLOCKER_RESOLVED: [&str; 4] = ["handoff", "completed", "shipped", "dropped
 /// "P0" plus chip padding, the same width the task tables use.
 const COL_PRIORITY: f32 = 52.0;
 const COL_DEPARTMENT: f32 = 88.0;
-const COL_STATUS: f32 = 120.0;
+const COL_STATUS: f32 = 104.0;
 const COL_PROJECT: f32 = 150.0;
 /// An avatar and a first name.
 const COL_OWNER: f32 = 110.0;
@@ -644,6 +644,7 @@ fn attention_list(ui: &mut egui::Ui, alerts: &[Alert], go: &mut Option<Target>) 
 struct Member {
     id: String,
     name: String,
+    seed: String,
     in_progress: usize,
     to_ship: usize,
     blocked: usize,
@@ -668,6 +669,10 @@ fn members(all: &[Row], rows: &[Value]) -> Vec<Member> {
                 by.push(Member {
                     id: id.clone(),
                     name: str_at(&rows[r.at], "assigneeName").unwrap_or("Someone").to_owned(),
+                    seed: str_at(&rows[r.at], "assigneeEmail")
+                        .or(str_at(&rows[r.at], "assigneeName"))
+                        .unwrap_or("Someone")
+                        .to_owned(),
                     in_progress: 0,
                     to_ship: 0,
                     blocked: 0,
@@ -863,7 +868,7 @@ fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String,
             let under = ui.painter().add(egui::Shape::Noop);
             let r = w::row(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
-                avatar::small(ui, &m.name, size::AVATAR_SM);
+                avatar::small(ui, &m.seed, size::AVATAR_SM);
                 let name_w = 110.0;
                 let (nr, _) = ui.allocate_exact_size(egui::vec2(name_w, size::ROW), egui::Sense::hover());
                 let g = w::truncated(ui, first_name(&m.name), egui::FontId::proportional(text::SMALL),

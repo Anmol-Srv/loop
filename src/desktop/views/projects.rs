@@ -513,7 +513,7 @@ fn project_row(row: &mut table::Cells<'_, '_, '_>, p: &Value, flow: Option<&Valu
     // same thing as the Tasks column beside it.
     row.at(3, |ui| {
         if total > 0 {
-            w::progress(ui, fraction(done, total), PROGRESS_BAR_W, colour::ACCENT());
+            w::progress(ui, fraction(done, total), PROGRESS_BAR_W, colour::INFO());
             ui.add_space(space::SM);
             ui.label(
                 RichText::new(format!("{}%", done * 100 / total))
@@ -908,6 +908,9 @@ fn properties_row(ui: &mut egui::Ui, draft: &mut Draft, labels: &[Value]) -> Opt
 /// A caption over a control, so a picker in the properties row carries its
 /// name the same way the fields above it do.
 fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui.max_rect().right() - ui.cursor().min.x < size::PICKER_W {
+        ui.end_row();
+    }
     ui.vertical(|ui| {
         w::caption(ui, label);
         ui.add_space(space::XXS);

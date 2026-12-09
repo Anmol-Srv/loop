@@ -338,7 +338,7 @@ pub fn popover(ctx: &egui::Context, id: impl egui::AsId, width: f32, add: impl F
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
-        .constrain(true)
+        .constrain_to(ctx.content_rect().shrink(space::LG))
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(colour::SURFACE())

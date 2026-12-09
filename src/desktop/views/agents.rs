@@ -659,27 +659,25 @@ fn skills_section(ui: &mut egui::Ui) {
     w::card_list(ui, |ui| {
         ui.set_width(ui.available_width());
         for (name, about, body) in SKILLS {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if w::secondary(ui, "Install for Claude Code", true).clicked() {
+                    match install_skill(name, body) {
+                        Ok(path) => w::toast(ui.ctx(), format!("Installed to {path}."), false),
+                        Err(e) => w::toast(ui.ctx(), format!("Could not install: {e}"), true),
+                    }
+                }
+                if w::ghost(ui, "Copy skill").clicked() {
+                    ui.ctx().copy_text(body.to_owned());
+                    w::toast(ui.ctx(), "Copied.", false);
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.label(
                         RichText::new(name)
                             .size(text::SMALL)
                             .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
                             .color(colour::TEXT()),
                     );
-                    ui.label(RichText::new(about).size(text::SMALL).color(colour::TEXT_MUTED()));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if w::secondary(ui, "Install for Claude Code", true).clicked() {
-                        match install_skill(name, body) {
-                            Ok(path) => w::toast(ui.ctx(), format!("Installed to {path}."), false),
-                            Err(e) => w::toast(ui.ctx(), format!("Could not install: {e}"), true),
-                        }
-                    }
-                    if w::ghost(ui, "Copy skill").clicked() {
-                        ui.ctx().copy_text(body.to_owned());
-                        w::toast(ui.ctx(), "Copied.", false);
-                    }
+                    ui.add(egui::Label::new(RichText::new(about).size(text::SMALL).color(colour::TEXT_MUTED())).wrap());
                 });
             });
         }
@@ -799,14 +797,10 @@ fn skeleton_cards(ui: &mut egui::Ui) {
     });
 }
 
+const CARD_MIN: f32 = 360.0;
+
 fn per_row(width: f32) -> usize {
-    if width >= 900.0 {
-        3
-    } else if width >= 560.0 {
-        2
-    } else {
-        1
-    }
+    ((width + space::MD) / (CARD_MIN + space::MD)).floor().clamp(1.0, 3.0) as usize
 }
 
 /// The cards, a few to a row, each row one height: a row of cards of four
@@ -1775,8 +1769,8 @@ mod tests {
 
     #[test]
     fn cards_per_row() {
-        assert_eq!(per_row(1000.0), 3);
-        assert_eq!(per_row(700.0), 2);
-        assert_eq!(per_row(400.0), 1);
+        assert_eq!(per_row(1300.0), 3);
+        assert_eq!(per_row(900.0), 2);
+        assert_eq!(per_row(660.0), 1);
     }
 }

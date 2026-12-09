@@ -882,7 +882,7 @@ fn rail(
             ui.horizontal(|ui| {
                 ui.set_min_height(size::CONTROL);
                 ui.spacing_mut().item_spacing.x = space::SM;
-                w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::ACCENT());
+                w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::INFO());
                 value(ui, &format!("{done} of {total} done"));
             });
             if split.len() > 1 {

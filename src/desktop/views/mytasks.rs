@@ -149,7 +149,7 @@ const STATUSES: [&str; 8] =
 // ---- other's; the description takes whatever is left.
 /// The title is what is being scanned for, so it gets the widest fixed column;
 /// past this it truncates rather than pushing the row around.
-const COL_TASK: f32 = 300.0;
+const COL_TASK: f32 = 260.0;
 /// The description's floor. Below this a one-liner is cut to nothing useful.
 const COL_DESCRIPTION: f32 = 180.0;
 /// "P0" in a chip.
@@ -337,7 +337,10 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
     } else {
         let by = Group::of(view.group.as_deref());
         let moving: Option<(String, String, String)> = ui.ctx().data(|d| d.get_temp(scope.id(MOVING)));
-        let groups = group(&shown, by, view.board, moving.as_ref());
+        let mut groups = group(&shown, by, view.board, moving.as_ref());
+        if view.board && state.status.as_deref() != Some("dropped") {
+            groups.retain(|g| by != Group::Status || g.key != "dropped");
+        }
         if view.board {
             let can_move = by == Group::Status && !state.archived && viewer.can_write && moving.is_none();
             let out = board(ui, scope, &groups, &viewer, can_move);
