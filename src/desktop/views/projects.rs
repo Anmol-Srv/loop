@@ -494,7 +494,26 @@ fn project_row(row: &mut table::Cells<'_, '_, '_>, p: &Value, flow: Option<&Valu
 
     // The name, then its labels. The name is what gives ground when there are
     // chips: a truncated name is still recognisable, a clipped chip is not.
-    row.at(0, |ui| name_with_labels(ui, str_at(p, "name"), title_ink(p), &array(p.get("labels"))));
+    let lead = (!row.shows(4)).then(|| num_at(p, "priority"));
+    let late = health(p, done, total).filter(|(_, h)| !row.shows(6) && *h != Health::Fine);
+    row.at(0, |ui| {
+        let labels = array(p.get("labels"));
+        let Some((days, h)) = late else {
+            name_with_labels(ui, str_at(p, "name"), title_ink(p), &labels, lead);
+            return;
+        };
+        let when = relative_day(days);
+        let when_w = ui
+            .painter()
+            .layout_no_wrap(when.clone(), egui::FontId::proportional(text::SMALL), h.ink())
+            .size()
+            .x;
+        let room = (ui.available_width() - when_w - space::SM).max(NAME_MIN_W);
+        ui.allocate_ui(egui::vec2(room, table::ROW_H), |ui| {
+            name_with_labels(ui, str_at(p, "name"), title_ink(p), &labels, lead);
+        });
+        ui.label(RichText::new(when).size(text::SMALL).color(h.ink())).on_hover_text(h.hover(p, done, total));
+    });
 
     // One line. The column clips, and a wrapped cell would make one row taller
     // than the rest of the table.
@@ -577,12 +596,23 @@ pub(super) fn label_colours(name: &str) -> (egui::Color32, egui::Color32) {
 /// A row's name and then its labels: two badges and a "+N". The name is
 /// what gives ground when there are badges — a truncated name is still
 /// recognisable, a clipped badge is not. Projects and every task table.
-pub(super) fn name_with_labels(ui: &mut egui::Ui, name: &str, ink: egui::Color32, labels: &[Value]) {
-    ui.spacing_mut().item_spacing.x = space::XS;
+pub(super) fn name_with_labels(
+    ui: &mut egui::Ui,
+    name: &str,
+    ink: egui::Color32,
+    labels: &[Value],
+    lead: Option<i64>,
+) {
+    ui.spacing_mut().item_spacing.x = space::SM;
+    if let Some(p) = lead {
+        let font = egui::FontId::new(text::CAPTION, egui::FontFamily::Name(theme::BOLD.into()));
+        let slot = ui.painter().layout_no_wrap("P0".to_owned(), font, colour::TEXT()).size();
+        let (rect, _) = ui.allocate_exact_size(slot, egui::Sense::hover());
+        c::priority(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), p);
+    }
     let badge_w = |s: &str| {
         ui.painter().layout_no_wrap(s.to_owned(), egui::FontId::proportional(text::SMALL), colour::TEXT()).size().x
-            + space::SM * 2.0
-            + space::XS
+            + space::SM
     };
     let widths: Vec<f32> = labels.iter().take(MAX_LABEL_CHIPS).map(|l| badge_w(str_at(l, "name"))).collect();
     let avail = ui.available_width();
@@ -600,12 +630,16 @@ pub(super) fn name_with_labels(ui: &mut egui::Ui, name: &str, ink: egui::Color32
         table::strong_label(ui, name, ink);
     });
     for label in labels.iter().take(shown) {
-        label_badge(ui, label);
+        label_tag(ui, str_at(label, "name"));
     }
     if extra > 0 {
         let rest: Vec<&str> = labels.iter().skip(shown).map(|l| str_at(l, "name")).collect();
-        c::badge(ui, &format!("+{extra}"), colour::TEXT_MUTED(), colour::TEXT_2()).on_hover_text(rest.join(", "));
+        label_tag(ui, &format!("+{extra}")).on_hover_text(rest.join(", "));
     }
+}
+
+fn label_tag(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(name).size(text::SMALL).color(colour::TEXT_MUTED())).selectable(false))
 }
 
 /// One label, as a badge.

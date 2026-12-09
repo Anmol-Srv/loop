@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 
 use super::agent_session::{self as session, Session};
 use super::agents::AGENTS_KEY;
+use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
 use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PROSE_W};
 use crate::desktop::design::agent::{self as face, Presence};
@@ -258,6 +259,7 @@ struct Local {
     dismissing: Option<String>,
     dismiss_at: Option<f32>,
     confirmed: Option<String>,
+    removing_task: Option<(Act, bool)>,
 }
 
 impl Local {
@@ -286,6 +288,7 @@ impl Local {
             dismissing: None,
             dismiss_at: None,
             confirmed: None,
+            removing_task: None,
         }
     }
 }
@@ -702,11 +705,15 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             save_details(net, task_id, body, false, local);
         }
         Some(Pick::Dismiss) => local.dismissing = Some(String::new()),
+        Some(Pick::Act(act @ (Act::Archive | Act::Delete))) => local.removing_task = Some((act, false)),
         Some(pick) => app.board.tasks.pick(net, &task, pick),
         None => {}
     }
     if let Some(reason) = local.confirmed.take() {
         app.board.tasks.dismiss_now(net, task_id, &reason);
+    }
+    if let Some((act, _)) = local.removing_task.take_if(|(_, go)| *go) {
+        app.board.tasks.archive_now(net, &task, act);
     }
 
     // `net`'s borrow of `app` ends above, so navigation happens last.
@@ -838,10 +845,30 @@ fn headline(
         let deciding = status == "triage" && super::triage::decides(task, viewer) && !local.deciding;
         let keys_free = !ui.ctx().egui_wants_keyboard_input()
             && local.dismissing.is_none()
+            && local.removing_task.is_none()
             && ui.ctx().memory(|m| m.top_modal_layer().is_none());
         let mut keep = false;
         let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
+            if let Some((act, go)) = local.removing_task.as_mut() {
+                let delete = *act == Act::Delete;
+                *go = w::keyed(ui, if delete { "Delete" } else { "Archive" }, "Enter", w::Emphasis::Danger, !busy).clicked();
+                let keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                w::caption(
+                    ui,
+                    if delete {
+                        "Its notes, run log and links go with it. This cannot be undone."
+                    } else {
+                        "It leaves every list. Restore it from its menu any time."
+                    },
+                );
+                let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                *go |= enter && !busy;
+                if keep || escape {
+                    local.removing_task = None;
+                }
+                return;
+            }
             if let Some(reason) = local.dismissing.as_mut() {
                 let bar = ui.max_rect();
                 let strip = |x: std::ops::RangeInclusive<f32>, layout| {

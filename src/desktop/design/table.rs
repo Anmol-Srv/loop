@@ -70,6 +70,10 @@ pub struct Cells<'a, 'r, 'c> {
 }
 
 impl Cells<'_, '_, '_> {
+    pub fn shows(&self, i: usize) -> bool {
+        self.visible[i]
+    }
+
     /// Anything hand-drawn: a chip, an avatar, a bar.
     pub fn at(&mut self, i: usize, add: impl FnOnce(&mut Ui)) {
         if !self.visible[i] {

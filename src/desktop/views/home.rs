@@ -977,9 +977,10 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, r: &Row, my_person_id
     let department = str_at(t, "discipline").unwrap_or_default();
     let mine = !my_person_id.is_empty() && str_at(t, "assigneePersonId") == Some(my_person_id);
 
+    let lead = (!row.shows(1)).then(|| num(t, "priority"));
     row.at(0, |ui| {
         let labels = t.get("labels").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        super::projects::name_with_labels(ui, str_at(t, "title").unwrap_or_default(), super::board::title_ink(t), labels);
+        super::projects::name_with_labels(ui, str_at(t, "title").unwrap_or_default(), super::board::title_ink(t), labels, lead);
         // The blocker rides behind the title rather than in its own column:
         // it is a footnote on the task, not a property every row has. Keyed
         // on the counts, not the status — a blocker can resolve while the

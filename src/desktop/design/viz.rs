@@ -372,7 +372,11 @@ fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool)
     // long project name must truncate, not push the rail past the window.
     let room = (ui.available_width() - space::MD * 2.0 - caret_w).max(space::XL);
     let set = ui.spacing().interact_size.x;
-    let cap = if set >= size::PICKER_W { set - space::MD * 2.0 - caret_w } else { MAX_LABEL_W };
+    let cap = match (quiet, set >= size::PICKER_W) {
+        (true, _) => room,
+        (false, true) => set - space::MD * 2.0 - caret_w,
+        (false, false) => MAX_LABEL_W,
+    };
     let galley = truncated(ui, label, font, ink, cap.min(room));
     // `interact_size.x` is egui's own "narrowest an interactive widget may
     // be". Honouring it is what lets a form make every control in a row one

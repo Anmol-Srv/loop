@@ -487,6 +487,10 @@ impl Tasks {
         self.sent = Some((done, None));
     }
 
+    pub(super) fn archive_now(&mut self, net: &mut Net, t: &Value, act: Act) {
+        self.send(net, Ask { id: str_at(t, "id").to_owned(), title: str_at(t, "title").to_owned(), act });
+    }
+
     pub(super) fn dismiss_now(&mut self, net: &mut Net, id: &str, reason: &str) {
         let reason = reason.trim();
         let body = if reason.is_empty() {

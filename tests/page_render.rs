@@ -175,7 +175,13 @@ fn interact(shot: &Shot, narrow: bool, harness: &mut Harness<'_>) {
     }
     if shot.name == "task-archive" {
         harness.get_by_label("Archive\u{2026}").click();
-        for _ in 0..6 {
+        for _ in 0..3 {
+            harness.step();
+        }
+        if let Some(confirm) = harness.query_all_by_label("Archive").last() {
+            confirm.hover();
+        }
+        for _ in 0..3 {
             harness.step();
         }
     }

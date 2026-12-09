@@ -1542,8 +1542,9 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str) {
     let blocked =
         num_at(t, "blockersDone") < num_at(t, "blockersTotal") && status != "blocked";
 
+    let lead = (!row.shows(3)).then(|| num_at(t, "priority"));
     row.at(0, |ui| {
-        super::projects::name_with_labels(ui, str_at(t, "title"), title_ink(t), &array(t.get("labels")));
+        super::projects::name_with_labels(ui, str_at(t, "title"), title_ink(t), &array(t.get("labels")), lead);
         ui.spacing_mut().item_spacing.x = space::SM;
         // Blockers beat the status column: a task marked in progress that
         // waits on someone else is not in progress, and the chip beside its

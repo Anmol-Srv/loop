@@ -329,7 +329,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 act = Some(Act::Select(str_at(&rows[i + 1], "taskId").to_owned()));
             } else if up && i > 0 {
                 act = Some(Act::Select(str_at(&rows[i - 1], "taskId").to_owned()));
-            } else if e && view != View::Settled && !flag(&rows[i], "pending") {
+            } else if e && view != View::Settled && flag(&rows[i], "pending") {
+                w::popup(&ctx, w::Popup::new(w::PopTone::Info, "This one waits on you, so it stays until you act on it. S snoozes it."));
+            } else if e && view != View::Settled {
                 act = Some(Act::Settle(str_at(&rows[i], "taskId").to_owned()));
             } else if enter {
                 act = Some(Act::Open(str_at(&rows[i], "taskId").to_owned()));
@@ -534,7 +536,15 @@ fn list_pane(
         ui.add_space(space::LG);
         ui.horizontal(|ui| {
             ui.add_space(space::SM);
-            w::caption(ui, "J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens");
+            let row = rows.iter().find(|r| Some(str_at(r, "taskId")) == selected);
+            let hint = match row.filter(|r| flag(r, "pending")).map(|r| str_at(r, "kind")) {
+                Some("filing") if bar.is_none() => {
+                    "J K to move \u{00B7} A accept \u{00B7} D dismiss \u{00B7} S snooze \u{00B7} Enter opens"
+                }
+                Some(_) => "J K to move \u{00B7} S snooze \u{00B7} Enter opens",
+                None => "J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens",
+            };
+            w::caption(ui, hint);
         });
     }
     bulk.or(act)

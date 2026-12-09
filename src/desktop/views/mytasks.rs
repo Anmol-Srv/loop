@@ -473,12 +473,13 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
     // All Tasks puts the owner second (COLS_ALL); every later column moves one.
     let o = usize::from(scope == Scope::All);
 
+    let lead = (!row.shows(2 + o)).then(|| t.get("priority").and_then(Value::as_i64).unwrap_or(4));
     row.at(0, |ui| {
         // Finished work stays legible and stops competing: the rows above it
         // are the ones with something to decide.
         let ink = if done || super::board::archived(t) { colour::TEXT_MUTED() } else { colour::TEXT() };
         let labels = t.get("labels").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        super::projects::name_with_labels(ui, str_at(t, "title").unwrap_or_default(), ink, labels);
+        super::projects::name_with_labels(ui, str_at(t, "title").unwrap_or_default(), ink, labels, lead);
         super::home::agent_marker(ui, t);
         // Blocked rides behind the title rather than replacing the status:
         // the status is still true, the blocker is why it is not moving.
