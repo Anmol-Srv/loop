@@ -256,7 +256,7 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
     let (title, subtitle) = match scope {
         Scope::Mine => ("My work", format!("{open} open across {}", plural(in_projects, "project"))),
         Scope::All => (
-            "All Tasks",
+            "All tasks",
             format!(
                 "{open} open across the team \u{00B7} {}",
                 if owners.len() == 1 { "1 person".to_owned() } else { format!("{} people", owners.len()) }

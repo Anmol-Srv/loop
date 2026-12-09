@@ -431,6 +431,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
         Tab::Inbox => "Inbox".to_owned(),
         Tab::Home => "Team".to_owned(),
         Tab::MyTasks => "My work".to_owned(),
+        Tab::AllTasks => "All tasks".to_owned(),
         Tab::Projects => "Projects".to_owned(),
         Tab::Agents => "Agents".to_owned(),
         Tab::Todo => "To-do".to_owned(),

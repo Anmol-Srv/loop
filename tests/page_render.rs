@@ -43,6 +43,7 @@ const SHOTS: &[Shot] = &[
     Shot { name: "home", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "mytasks-board", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
+    Shot { name: "alltasks", tab: Tab::AllTasks, project: None, task: None, signed_in: true },
     Shot { name: "settings", tab: Tab::Settings, project: None, task: None, signed_in: true },
     Shot { name: "agents", tab: Tab::Agents, project: None, task: None, signed_in: true },
     Shot { name: "todo", tab: Tab::Todo, project: None, task: None, signed_in: true },

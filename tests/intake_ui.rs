@@ -206,6 +206,16 @@ impl Page<'_> {
     fn has(&self, label: &str) -> bool {
         self.harness.query_all_by_label(label).next().is_some()
     }
+    fn shows(&mut self, label: &str) -> bool {
+        for _ in 0..100 {
+            if self.has(label) {
+                return true;
+            }
+            self.harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
     fn has_part(&self, label: &str) -> bool {
         self.harness
             .query_all_by_label_contains(label)
@@ -234,7 +244,10 @@ fn silent_server() -> &'static str {
     URL.get_or_init(|| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        std::mem::forget(listener);
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
         url
     })
 }
@@ -401,8 +414,7 @@ fn a_and_d_decide_the_selected_filing() {
     p.harness.key_press(egui::Key::A);
     p.steps(2);
     p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
-    p.steps(3);
-    assert!(p.has("Accepted \u{2014} it is an open task now."));
+    assert!(p.shows("Accepted \u{2014} it is an open task now."));
 }
 
 #[test]
@@ -421,8 +433,7 @@ fn a_decision_leaves_the_inbox_at_once() {
     assert!(!p.has(BUG_TITLE), "gone before the server answers");
     assert!(p.has(DM_TITLE) && p.has(IDEA_TITLE));
     p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
-    p.steps(3);
-    assert!(p.has("Accepted \u{2014} it is an open task now."));
+    assert!(p.shows("Accepted \u{2014} it is an open task now."));
     assert!(p.has(DM_TITLE) && p.has(IDEA_TITLE), "the rest stay while it lands");
 }
 
@@ -439,8 +450,7 @@ fn dismiss_takes_an_optional_reason_in_place() {
     p.harness.key_press(egui::Key::Enter);
     p.steps(2);
     p.seed("tasks:action", json!({"id": BUG, "status": "dropped"}));
-    p.steps(3);
-    assert!(p.has("Dismissed."));
+    assert!(p.shows("Dismissed."));
 }
 
 #[test]
@@ -455,8 +465,62 @@ fn accept_into_is_in_the_more_menu() {
     assert!(!p.has("Old launch"), "archived projects are not offered");
     p.button("Checkout redesign");
     p.seed("tasks:action", json!({"id": BUG, "status": "open", "projectId": CHECKOUT}));
+    assert!(p.shows("Accepted into Checkout redesign."));
+}
+
+#[test]
+fn settle_is_only_offered_once_nothing_waits_on_a_decision() {
+    let mut f = task_page_fixtures(BUG, true);
+    let mut waiting = filing(BUG, BUG_TITLE, source(false, true), 12);
+    waiting["pending"] = json!(true);
+    let assigned = json!({"id": IDEA, "taskId": IDEA, "title": IDEA_TITLE, "kind": "assigned",
+        "status": "open", "unread": true, "at": ago(30), "actor": "Anmol"});
+    f.push(("mytasks:mine", mine(false)));
+    f.push((
+        "inbox:inbox",
+        json!({"items": [waiting, assigned], "counts": {"inbox": 2, "waiting": 2, "snoozed": 0, "settled": 0}}),
+    ));
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+
+    assert!(!p.has("Settle"), "an undecided filing has no Settle");
+    assert!(p.has("Accept") && p.has("Snooze"));
+    p.harness.key_press(egui::Key::E);
     p.steps(3);
-    assert!(p.has("Accepted into Checkout redesign."));
+    assert!(!p.has("Settled."), "E does nothing while a decision waits");
+
+    p.harness.key_press(egui::Key::J);
+    p.steps(3);
+    assert!(p.has("Settle"), "a row that only informs can be settled");
+    p.harness.key_press(egui::Key::E);
+    assert!(p.shows("Settled."));
+}
+
+#[test]
+fn mark_all_read_clears_every_unread_row_at_once() {
+    let once: Fixtures = Vec::new();
+    let app = RefCell::new(None);
+    let mut p = page(&app, &once, Tab::Inbox, None, (600.0, 900.0), false);
+    let row = |id: &str, title: &str| {
+        json!({"id": id, "taskId": id, "title": title, "kind": "assigned", "status": "open",
+            "unread": true, "at": ago(30), "actor": "Anmol"})
+    };
+    let mut f = task_page_fixtures(BUG, true);
+    f.push(("mytasks:mine", mine(false)));
+    f.push((
+        "inbox:inbox",
+        json!({"items": [row(BUG, BUG_TITLE), row(IDEA, IDEA_TITLE)],
+            "counts": {"inbox": 2, "waiting": 2, "snoozed": 0, "settled": 0}}),
+    ));
+    for _ in 0..2 {
+        for (k, v) in &f {
+            p.seed(k, v.clone());
+        }
+        p.steps(4);
+    }
+    p.button("Mark all read");
+    assert!(!p.has("Mark all read"), "nothing unread is left");
+    assert!(p.has(BUG_TITLE) && p.has(IDEA_TITLE), "read rows stay until settled");
 }
 
 #[test]
@@ -541,8 +605,7 @@ fn accept_from_the_task_page() {
     p.steps(2);
     p.button("Accept");
     p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
-    p.steps(3);
-    assert!(p.has("Accepted \u{2014} it is an open task now."));
+    assert!(p.shows("Accepted \u{2014} it is an open task now."));
 }
 
 #[test]

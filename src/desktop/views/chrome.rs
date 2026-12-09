@@ -71,6 +71,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     ];
     let team = vec![
         shell::NavItem::new(icon::USERS_THREE, "Team", sel(Tab::Home)),
+        shell::NavItem::new(icon::LIST_BULLETS, "All tasks", sel(Tab::AllTasks)),
         shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
         shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
     ];
@@ -194,7 +195,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         Some((0, 1)) => Some((Tab::MyTasks, None)),
         Some((0, _)) => Some((Tab::Todo, None)),
         Some((1, 0)) => Some((Tab::Home, None)),
-        Some((1, 1)) => Some((Tab::Projects, None)),
+        Some((1, 1)) => Some((Tab::AllTasks, None)),
+        Some((1, 2)) => Some((Tab::Projects, None)),
         Some((1, _)) => Some((Tab::Agents, None)),
         Some((_, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Snoozed))),
         Some(_) => Some((Tab::Inbox, Some(views::inbox::View::Settled))),
@@ -238,6 +240,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             (true, _) | (_, Tab::Inbox) => views::task::ui(app, ui),
             (_, Tab::Home) => views::home::ui(app, ui),
             (_, Tab::MyTasks) => views::mytasks::ui(app, ui),
+            (_, Tab::AllTasks) => views::mytasks::all(app, ui),
             (_, Tab::Projects) => views::board::ui(app, ui),
             (_, Tab::Agents) => views::agents::ui(app, ui),
             (_, Tab::Todo) => views::todo::ui(ui),

@@ -18,6 +18,7 @@ pub enum Tab {
     Inbox,
     Home,
     MyTasks,
+    AllTasks,
     Projects,
     Agents,
     Todo,

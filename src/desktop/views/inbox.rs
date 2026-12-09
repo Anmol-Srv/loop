@@ -248,6 +248,25 @@ fn mark_read(net: &mut Net, view: View, id: &str) {
     super::notifications::seen_task(net, id);
 }
 
+fn read_all(net: &mut Net, ids: Vec<String>) {
+    let mut cleared = 0;
+    net.edit(LIST, |d| {
+        for i in d.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+            if flag(i, "unread") {
+                cleared += i64::from(!flag(i, "pending"));
+                i["unread"] = json!(false);
+            }
+        }
+        if let Some(c) = d.get_mut("counts") {
+            add(c, "waiting", -cleared);
+        }
+    });
+    for id in &ids {
+        super::notifications::seen_task(net, id);
+    }
+    net.post(READ, "/api/user/inbox/read", json!({ "taskIds": ids }));
+}
+
 fn add(c: &mut Value, key: &str, by: i64) {
     let now = c.get(key).and_then(Value::as_i64).unwrap_or(0);
     c[key] = json!((now + by).max(0));
@@ -259,6 +278,7 @@ enum Act {
     Settle(String),
     Snooze(String, DateTime<Utc>),
     Restore(String),
+    ReadAll(Vec<String>),
     Retry,
 }
 
@@ -385,6 +405,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             w::toast(&ctx, "Back in your Inbox.", false);
             n
         }
+        Some(Act::ReadAll(ids)) => {
+            read_all(net, ids);
+            selected.clone()
+        }
         Some(Act::Retry) => {
             net.invalidate(view.key());
             selected.clone()
@@ -405,6 +429,7 @@ fn list_pane(
     error: &Option<String>,
     loading: bool,
 ) -> Option<Act> {
+    let mut bulk = None;
     let n = match view {
         View::Inbox => counts.inbox,
         View::Snoozed => counts.snoozed,
@@ -423,7 +448,19 @@ fn list_pane(
         if n > 0 {
             ui.label(egui::RichText::new(n.to_string()).size(text::SMALL).color(colour::TEXT_FAINT()));
         }
+        let unread: Vec<String> =
+            rows.iter().filter(|r| view == View::Inbox && flag(r, "unread")).map(|r| str_at(r, "taskId").to_owned()).collect();
+        if !unread.is_empty() {
+            shell::toolbar_trailing(ui, |ui| {
+                if w::button(ui, "Mark all read", w::Emphasis::Ghost, true).clicked() {
+                    bulk = Some(Act::ReadAll(unread));
+                }
+            });
+        }
     });
+    if bulk.is_some() {
+        return bulk;
+    }
     if let Some(err) = error {
         ui.add_space(space::SM);
         if w::error_retry(ui, &format!("Could not load your {}. {err}", view.title().to_lowercase())) {

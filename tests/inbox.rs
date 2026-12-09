@@ -82,7 +82,7 @@ fn titles(v: &Value) -> Vec<String> {
 
 #[sqlx::test]
 async fn the_inbox_holds_what_waits_on_you_newest_first(pool: PgPool) {
-    let (me, me_id) = person(&pool, "chinmay@airtribe.live").await;
+    let (me, me_id) = person(&pool, "anmol@airtribe.live").await;
     let (_, other_id) = person(&pool, "pratik@airtribe.live").await;
     let filed = task(&pool, me_id, "Learner cannot submit assignments", "triage").await;
     let noted = task(&pool, me_id, "Fix missing payment key", "in_progress").await;
@@ -108,7 +108,7 @@ async fn the_inbox_holds_what_waits_on_you_newest_first(pool: PgPool) {
 
 #[sqlx::test]
 async fn settled_work_stays_away_until_something_new_happens(pool: PgPool) {
-    let (me, me_id) = person(&pool, "chinmay@airtribe.live").await;
+    let (me, me_id) = person(&pool, "anmol@airtribe.live").await;
     let t = task(&pool, me_id, "Fix missing payment key", "in_progress").await;
     heard(&pool, me_id, t, "assigned", 0).await;
 
@@ -133,7 +133,7 @@ async fn settled_work_stays_away_until_something_new_happens(pool: PgPool) {
 
 #[sqlx::test]
 async fn snoozed_work_waits_for_its_time_or_for_news(pool: PgPool) {
-    let (me, me_id) = person(&pool, "chinmay@airtribe.live").await;
+    let (me, me_id) = person(&pool, "anmol@airtribe.live").await;
     let t = task(&pool, me_id, "Fix missing payment key", "in_progress").await;
     heard(&pool, me_id, t, "assigned", 0).await;
 
