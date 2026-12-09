@@ -223,7 +223,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.task = Some(task);
     }
     if let (Some(id), Some(net)) = (w::take_popup_undo(ui.ctx()), app.net.as_mut()) {
-        views::inbox::undo(net, id);
+        if !views::bulk::undo(ui.ctx(), net, &id) {
+            views::inbox::undo(net, id);
+        }
     }
 
     if app.tab == Tab::Inbox && app.task.is_none() {
@@ -246,6 +248,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     // After every page, so a task's confirm dialog sits over whichever one
     // asked. A task deleted from its own page leaves it.
     let net = app.net.as_mut().expect("chrome runs signed in");
+    views::bulk::settle(ui.ctx(), net);
     let gone = views::menus::settle(ui.ctx(), net, &mut app.board.tasks);
     views::inbox::replies(ui.ctx(), net);
     if gone.is_some() && gone == app.task {

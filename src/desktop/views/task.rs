@@ -61,7 +61,7 @@ const REMOVE_KEY: &str = "task:artifact:remove";
 const AGENT_KEY: &str = "task:agent";
 /// The server's table of legal moves per track. Under `__`, not `task:`: it
 /// does not change while the app runs, so nothing here invalidates it.
-const TRACKS_KEY: &str = "__tracks";
+pub(super) const TRACKS_KEY: &str = "__tracks";
 
 /// The assignee disc. Sized off the spacing scale so it lines up with the pills
 /// beside it instead of inventing a diameter.

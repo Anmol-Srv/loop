@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use egui_phosphor::regular as icon;
 use serde_json::{json, Value};
 
+use super::bulk::{self, Do, Kit, Sel};
 use super::home::Quick;
 use super::menus::{task_items, Pick, Viewer};
 use crate::desktop::design::table::{self, Col};
@@ -380,9 +381,35 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
                 ui.ctx().data_mut(|d| d.insert_temp(scope.id(MOVING), (id, from, to)));
             }
         } else {
-            let out = list(ui, scope, &groups, &viewer, &mut view.folded);
+            let picking = viewer.can_write && !state.archived;
+            let scope_key = if scope == Scope::All { "all" } else { "mine" };
+            let mut sel = Sel::load(ui.ctx(), scope_key);
+            sel.escape(ui.ctx());
+            let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(app.net.as_mut().unwrap()));
+            let out = list(ui, scope, &groups, &viewer, &mut view.folded, picking.then_some(&sel), kit.as_ref());
             open_task = out.open.or(open_task);
             picked = out.picked.or(picked);
+            if picking {
+                let order: Vec<&str> = out.visible.iter().map(String::as_str).collect();
+                if let Some(id) = &out.ticked {
+                    sel.toggle(id);
+                }
+                if let Some(id) = &out.select {
+                    sel.clicked(ui.ctx(), &order, id);
+                }
+                sel.keep(&order);
+                sel.keys(ui.ctx(), &order, out.hovered.as_deref());
+                if let Some(kit) = &kit {
+                    let chosen: Vec<&Value> = shown.iter().copied().filter(|t| sel.has(str_at(t, "id").unwrap_or_default())).collect();
+                    let asked = if chosen.is_empty() { None } else { out.bulk.or_else(|| bulk::bar(ui.ctx(), &chosen, &viewer, kit)) };
+                    match asked {
+                        Some(Do::Clear) => sel.ids.clear(),
+                        Some(d) => bulk::apply(ui.ctx(), app.net.as_mut().unwrap(), &chosen, &d, &viewer, kit),
+                        None => {}
+                    }
+                }
+                sel.store(ui.ctx(), scope_key);
+            }
         }
     }
     if was != (view.board, view.group.clone()) {
@@ -503,7 +530,8 @@ fn keep(t: &Value, state: &State) -> bool {
 
 // --------------------------------------------------------------------- table
 
-fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &str) {
+fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &str, tick: Option<(bool, bool)>) -> bool {
+    let mut ticked = false;
     let status = str_at(t, "status").unwrap_or("open");
     let done = finished(t);
     let mine = scope == Scope::Mine || str_at(t, "assigneePersonId") == Some(me);
@@ -512,6 +540,10 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
 
     let lead = (!row.shows(2 + o)).then(|| t.get("priority").and_then(Value::as_i64).unwrap_or(4));
     row.at(0, |ui| {
+        if let Some((on, shown)) = tick {
+            ticked = bulk::tick(ui, on, shown).clicked();
+            ui.add_space(space::XS);
+        }
         // Finished work stays legible and stops competing: the rows above it
         // are the ones with something to decide.
         let ink = if done || super::board::archived(t) { colour::TEXT_MUTED() } else { colour::TEXT() };
@@ -561,6 +593,7 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
     // A standalone task reads "—", faint, like every empty cell.
     row.muted(4 + o, str_at(t, "projectName").unwrap_or_default());
     row.muted(5 + o, &age(str_at(t, "createdAt").unwrap_or_default()));
+    ticked
 }
 
 // ------------------------------------------------------------------ groups
@@ -687,12 +720,29 @@ struct Out {
     picked: Option<(Value, Pick)>,
     /// (task id, from, to).
     moved: Option<(String, String, String)>,
+    bulk: Option<Do>,
+    hovered: Option<String>,
+    visible: Vec<String>,
+    ticked: Option<String>,
+    select: Option<String>,
 }
 
 // --------------------------------------------------------------------- list
 
-fn list(ui: &mut egui::Ui, scope: Scope, groups: &[Bucket<'_>], viewer: &Viewer, folded: &mut Vec<String>) -> Out {
+fn list(
+    ui: &mut egui::Ui,
+    scope: Scope,
+    groups: &[Bucket<'_>],
+    viewer: &Viewer,
+    folded: &mut Vec<String>,
+    sel: Option<&Sel>,
+    kit: Option<&Kit>,
+) -> Out {
     let mut out = Out::default();
+    let chosen: Vec<&Value> = match sel {
+        Some(s) => groups.iter().flat_map(|g| g.rows.iter().copied()).filter(|t| s.has(str_at(t, "id").unwrap_or_default())).collect(),
+        None => Vec::new(),
+    };
     // The column labels ride on the first open group only; every group below
     // lines up under them.
     let mut header = true;
@@ -713,22 +763,50 @@ fn list(ui: &mut egui::Ui, scope: Scope, groups: &[Bucket<'_>], viewer: &Viewer,
         }
         ui.add_space(space::XS);
         let rows = &g.rows;
+        let id_of = |i: usize| str_at(rows[i], "id").unwrap_or_default();
+        out.visible.extend((0..rows.len()).map(|i| id_of(i).to_owned()));
+        let tid = format!("{TABLE}:{}:{}", if scope == Scope::All { "all" } else { "mine" }, g.key);
+        let hov = table::hovered(ui, &tid);
+        if let Some(i) = hov.filter(|i| *i < rows.len()) {
+            out.hovered = Some(id_of(i).to_owned());
+        }
+        let any = !chosen.is_empty();
+        let mut ticked: Option<usize> = None;
+        let mut bulk_pick: Option<Do> = None;
         let clicked = table::show_group(
             ui,
-            &format!("{TABLE}:{}:{}", if scope == Scope::All { "all" } else { "mine" }, g.key),
+            &tid,
             if scope == Scope::All { &COLS_ALL[..] } else { &COLS[..] },
             rows.len(),
             header,
-            |row, i| task_row(row, rows[i], scope, &viewer.me),
-            |ui, i| {
-                if let Some(pick) = task_items(ui, rows[i], viewer, true) {
-                    out.picked = Some((rows[i].clone(), pick));
+            |row, i| {
+                let tick = sel.map(|s| (s.has(id_of(i)), any || hov == Some(i)));
+                if task_row(row, rows[i], scope, &viewer.me, tick) {
+                    ticked = Some(i);
+                }
+            },
+            |ui, i| match kit {
+                Some(kit) if chosen.len() > 1 && sel.is_some_and(|s| s.has(id_of(i))) => {
+                    bulk_pick = bulk::menu(ui, &chosen, viewer, kit).or(bulk_pick.take());
+                }
+                _ => {
+                    if let Some(pick) = task_items(ui, rows[i], viewer, true) {
+                        out.picked = Some((rows[i].clone(), pick));
+                    }
                 }
             },
         );
         header = false;
-        if let Some(i) = clicked {
-            out.open = str_at(rows[i], "id").map(str::to_owned);
+        out.bulk = bulk_pick.or(out.bulk.take());
+        if let Some(i) = ticked {
+            out.ticked = Some(id_of(i).to_owned());
+        } else if let Some(i) = clicked {
+            let held = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+            if sel.is_some() && held {
+                out.select = Some(id_of(i).to_owned());
+            } else {
+                out.open = str_at(rows[i], "id").map(str::to_owned);
+            }
         }
     }
     out

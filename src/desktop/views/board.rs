@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use egui::RichText;
 use serde_json::{json, Value};
 
+use super::bulk::{self, Do, Kit, Sel};
 use super::menus::{project_items, task_items, Pick, Viewer};
 use super::projects::{
     health, label_badge, label_picker, owned, parse_date, relative_day, Health,
@@ -356,6 +357,12 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     let mut back = false;
     let mut open_task: Option<String> = None;
     let mut task_pick: Option<(Value, Pick)> = None;
+    let sel_key = format!("project:{project_id}");
+    let picking = can_write && !page.archived;
+    let mut sel = Sel::load(ui.ctx(), &sel_key);
+    sel.escape(ui.ctx());
+    let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(net));
+    let mut bulk_do: Option<Do> = None;
     let mut requests: Vec<Request> = Vec::new();
     let repo_busy = net.is_loading(&keys.repo);
 
@@ -518,7 +525,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 };
                 w::empty(ui, what, next);
             } else {
-                table(ui, &shown, &viewer, &mut open_task, &mut task_pick);
+                bulk_do = table(ui, &shown, &viewer, &mut open_task, &mut task_pick, picking.then_some(&mut sel), kit.as_ref());
                 ui.add_space(space::XXL);
             }
         },
@@ -566,6 +573,17 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     let net = app.net.as_mut().unwrap();
     if let Some((t, pick)) = task_pick {
         app.board.tasks.pick(net, &t, pick);
+    }
+    match (bulk_do, &kit) {
+        (Some(Do::Clear), _) => sel.ids.clear(),
+        (Some(d), Some(kit)) => {
+            let chosen: Vec<&Value> = tasks.iter().filter(|t| sel.has(str_at(t, "id"))).collect();
+            bulk::apply(ui.ctx(), net, &chosen, &d, &viewer, kit);
+        }
+        _ => {}
+    }
+    if picking {
+        sel.store(ui.ctx(), &sel_key);
     }
     if let Some(body) = submit {
         // Drop a previous attempt's error, so the banner belongs to this one.
@@ -1498,28 +1516,68 @@ fn table(
     viewer: &Viewer,
     open: &mut Option<String>,
     picked: &mut Option<(Value, Pick)>,
-) {
+    mut sel: Option<&mut Sel>,
+    kit: Option<&Kit>,
+) -> Option<Do> {
+    let id_of = |i: usize| str_at(rows[i], "id");
+    let order: Vec<&str> = (0..rows.len()).map(id_of).collect();
+    let chosen: Vec<&Value> = match sel.as_deref() {
+        Some(s) => rows.iter().copied().filter(|t| s.has(str_at(t, "id"))).collect(),
+        None => Vec::new(),
+    };
+    let hov = table::hovered(ui, TABLE).filter(|i| *i < rows.len());
+    let any = !chosen.is_empty();
+    let mut ticked: Option<usize> = None;
+    let mut asked: Option<Do> = None;
+    let s = sel.as_deref();
     let clicked = table::show_with_menu(
         ui,
         TABLE,
         &COLS,
         rows.len(),
-        |row, i| task_row(row, rows[i], &viewer.me),
-        |ui, i| {
-            if let Some(pick) = task_items(ui, rows[i], viewer, true) {
-                *picked = Some((rows[i].clone(), pick));
+        |row, i| {
+            let tick = s.map(|s| (s.has(id_of(i)), any || hov == Some(i)));
+            if task_row(row, rows[i], &viewer.me, tick) {
+                ticked = Some(i);
+            }
+        },
+        |ui, i| match kit {
+            Some(kit) if chosen.len() > 1 && s.is_some_and(|s| s.has(id_of(i))) => {
+                asked = bulk::menu(ui, &chosen, viewer, kit).or(asked.take());
+            }
+            _ => {
+                if let Some(pick) = task_items(ui, rows[i], viewer, true) {
+                    *picked = Some((rows[i].clone(), pick));
+                }
             }
         },
     );
-    if let Some(i) = clicked {
-        *open = Some(str_at(rows[i], "id").to_owned());
+    match (sel.as_deref_mut(), ticked, clicked) {
+        (Some(s), Some(i), _) => s.toggle(id_of(i)),
+        (Some(s), None, Some(i)) => {
+            if !s.clicked(ui.ctx(), &order, id_of(i)) {
+                *open = Some(id_of(i).to_owned());
+            }
+        }
+        (None, _, Some(i)) => *open = Some(id_of(i).to_owned()),
+        _ => {}
     }
     if let Some((t, Pick::Open)) = picked.take_if(|(_, p)| matches!(p, Pick::Open)) {
         *open = Some(str_at(&t, "id").to_owned());
     }
+    let s = sel?;
+    s.keep(&order);
+    s.keys(ui.ctx(), &order, hov.map(id_of));
+    let kit = kit?;
+    let chosen: Vec<&Value> = rows.iter().copied().filter(|t| s.has(str_at(t, "id"))).collect();
+    if chosen.is_empty() {
+        return asked;
+    }
+    asked.or_else(|| bulk::bar(ui.ctx(), &chosen, viewer, kit))
 }
 
-fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str) {
+fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str, tick: Option<(bool, bool)>) -> bool {
+    let mut ticked = false;
     let status = str_at(t, "status");
     // Only when the status column does not already say so: "blocked" twice on
     // one row is one fact wearing two chips.
@@ -1528,6 +1586,10 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str) {
 
     let lead = (!row.shows(3)).then(|| num_at(t, "priority"));
     row.at(0, |ui| {
+        if let Some((on, shown)) = tick {
+            ticked = bulk::tick(ui, on, shown).clicked();
+            ui.add_space(space::XS);
+        }
         super::projects::name_with_labels(ui, str_at(t, "title"), title_ink(t), &array(t.get("labels")), lead);
         ui.spacing_mut().item_spacing.x = space::SM;
         // Blockers beat the status column: a task marked in progress that
@@ -1570,6 +1632,7 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str) {
     });
 
     row.muted(5, &since(str_at(t, "createdAt")));
+    ticked
 }
 
 // ------------------------------------------------------------------ add task
