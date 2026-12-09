@@ -78,53 +78,15 @@ const ATTENTION_COLS: [Col; 3] = [
     Col::fill("", 180.0),
 ];
 
-/// The views All tasks opens on, each a count and a filter.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Quick {
-    InProgress,
-    Blocked,
-    NotStarted,
-    ToShip,
     DoneWeek,
-    WithAgents,
 }
 
 impl Quick {
-    pub(super) const ALL: [Quick; 6] =
-        [Quick::InProgress, Quick::Blocked, Quick::NotStarted, Quick::ToShip, Quick::DoneWeek, Quick::WithAgents];
-
-    fn label(self) -> &'static str {
-        match self {
-            Quick::InProgress => "In progress",
-            Quick::Blocked => "Blocked",
-            Quick::NotStarted => "Not started",
-            Quick::ToShip => "Ready to ship",
-            Quick::DoneWeek => "Done this week",
-            Quick::WithAgents => "With agents",
-        }
-    }
-
-    /// What the figure counts, for its tooltip.
-    fn hint(self) -> &'static str {
-        match self {
-            Quick::InProgress => "Being worked on now, research included.",
-            Quick::Blocked => "Waiting on work that isn\u{2019}t finished yet.",
-            Quick::NotStarted => "Open: nobody has started it.",
-            Quick::ToShip => "Handed off, but not out yet.",
-            Quick::DoneWeek => "Reached the end of its track in the last seven days.",
-            Quick::WithAgents => "Held by an agent right now.",
-        }
-    }
-
     pub(super) fn holds(self, t: &Value) -> bool {
-        let b = bucket(t);
         match self {
-            Quick::InProgress => matches!(b, "in_progress" | "research"),
-            Quick::Blocked => b == "blocked",
-            Quick::NotStarted => b == "open",
-            Quick::ToShip => b == "handoff" && !finished(t),
             Quick::DoneWeek => done_days(t).is_some_and(|d| d < WEEK as i64),
-            Quick::WithAgents => with_agent(t),
         }
     }
 }
@@ -137,13 +99,14 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             new_task = super::new_task::button(ui);
         }
     });
+    autopilot_strip(app, ui);
     body(app, ui);
     if new_task {
         super::new_task::open(app);
     }
 }
 
-pub fn summary(app: &mut App, ui: &mut egui::Ui) {
+fn autopilot_strip(app: &App, ui: &mut egui::Ui) {
     let today = app.net.as_ref().and_then(|n| n.data(HOME)).and_then(|h| h.get("autopilot")).cloned();
     if let Some(line) = today.as_ref().and_then(autopilot_line) {
         ui.horizontal(|ui| {
@@ -153,7 +116,6 @@ pub fn summary(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(space::LG);
     }
-    body(app, ui);
 }
 
 pub fn digest(ctx: &egui::Context, net: &mut Net) -> String {
@@ -171,8 +133,13 @@ pub fn digest(ctx: &egui::Context, net: &mut Net) -> String {
         1 => parts.push("1 thing needs a look".to_owned()),
         n => parts.push(format!("{n} things need a look")),
     }
-    if let Some(line) = net.data(HOME).and_then(|h| h.get("autopilot")).and_then(autopilot_line) {
-        parts.push(line);
+    let handled: i64 = net
+        .data(HOME)
+        .and_then(|h| h.get("autopilot"))
+        .and_then(Value::as_object)
+        .map_or(0, |o| o.values().filter_map(Value::as_i64).sum());
+    if handled > 0 {
+        parts.push(format!("Autopilot handled {handled} in the last day"));
     }
     if parts.is_empty() {
         "All quiet".to_owned()
@@ -581,23 +548,6 @@ fn members(all: &[Row], rows: &[Value]) -> Vec<Member> {
     by
 }
 
-pub(super) fn quick_tabs(ui: &mut egui::Ui, active: Option<Quick>, count: impl Fn(Quick) -> usize) -> Option<Quick> {
-    let mut clicked = None;
-    ui.add_space(space::SM);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(space::XXS, space::XS);
-        for q in Quick::ALL {
-            let n = count(q);
-            let on = active == Some(q);
-            let tip = if on { "Showing these \u{00B7} click to clear" } else { q.hint() };
-            if count_tab(ui, q.label(), n, on, q == Quick::Blocked).on_hover_text(tip).clicked() {
-                clicked = Some(q);
-            }
-        }
-    });
-    clicked
-}
-
 pub(super) fn count_tab(ui: &mut egui::Ui, word: &str, n: usize, on: bool, alarm: bool) -> egui::Response {
     let font = egui::FontId::new(
         text::SMALL,
@@ -839,10 +789,6 @@ fn done_days(t: &Value) -> Option<i64> {
     str_at(t, "doneAt")
         .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
         .map(|when| (Local::now().date_naive() - when.with_timezone(&Local).date_naive()).num_days())
-}
-
-fn with_agent(t: &Value) -> bool {
-    t.get("delegate").is_some_and(|d| d.is_object() && !matches!(str_at(d, "state"), Some("done" | "stopped")))
 }
 
 fn outstanding(t: &Value) -> i64 {

@@ -423,12 +423,7 @@ fn finish(app: &mut App, mut open_task: Option<String>, picked: Option<(Value, P
 
 fn quick_label(q: Quick) -> &'static str {
     match q {
-        Quick::InProgress => "In progress",
-        Quick::Blocked => "Blocked",
-        Quick::NotStarted => "Not started",
-        Quick::ToShip => "Ready to ship",
         Quick::DoneWeek => "Done this week",
-        Quick::WithAgents => "With agents",
     }
 }
 

@@ -69,7 +69,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(shown(views::todo::open_count())),
     ];
     let team = vec![
-        shell::NavItem::new(icon::USERS_THREE, "Team", sel(Tab::Home)),
         shell::NavItem::new(icon::LIST_BULLETS, "All tasks", sel(Tab::AllTasks)),
         shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
         shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
@@ -189,9 +188,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         Some((0, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
         Some((0, 1)) => Some((Tab::MyTasks, None)),
         Some((0, _)) => Some((Tab::Todo, None)),
-        Some((1, 0)) => Some((Tab::Home, None)),
-        Some((1, 1)) => Some((Tab::AllTasks, None)),
-        Some((1, 2)) => Some((Tab::Projects, None)),
+        Some((1, 0)) => Some((Tab::AllTasks, None)),
+        Some((1, 1)) => Some((Tab::Projects, None)),
         Some((1, _)) => Some((Tab::Agents, None)),
         Some(_) | None => None,
     };

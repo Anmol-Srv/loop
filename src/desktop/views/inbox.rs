@@ -55,6 +55,7 @@ const ACT: &str = "inbox:act";
 const READ: &str = "inbox:read";
 const VIEWS: [View; 3] = [View::Inbox, View::Snoozed, View::Settled];
 const ROW_H: f32 = 54.0;
+const TEAM: &str = "__team";
 const SPLIT_AT: f32 = 720.0;
 const DOT_X: f32 = 8.0;
 const GLYPH_X: f32 = 16.0;
@@ -294,16 +295,18 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let error = net.error(view.key()).map(str::to_owned);
     let loading = net.is_loading(view.key());
     let counts = counts(net);
+    let digest = (view == View::Inbox).then(|| super::home::digest(&ctx, net));
     let rows: &[Value] = data
         .as_deref()
         .and_then(|d| d.get("items"))
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice);
+    let team = view == View::Inbox && wanted.as_deref() == Some(TEAM);
     let at = wanted
         .as_deref()
         .and_then(|id| rows.iter().position(|r| str_at(r, "taskId") == id))
-        .or((!rows.is_empty()).then_some(0));
-    let selected = at.map(|i| str_at(&rows[i], "taskId").to_owned());
+        .or((!rows.is_empty() && !team).then_some(0));
+    let selected = if team { Some(TEAM.to_owned()) } else { at.map(|i| str_at(&rows[i], "taskId").to_owned()) };
     let wide = ui.available_width() >= SPLIT_AT;
     let going = super::task::dismissing().filter(|id| wide && selected.as_deref() == Some(id.as_str()));
 
@@ -324,8 +327,15 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 plain && i.key_pressed(egui::Key::Enter),
             )
         });
+        if team && down && !rows.is_empty() {
+            act = Some(Act::Select(str_at(&rows[0], "taskId").to_owned()));
+        } else if team && enter && !wide {
+            act = Some(Act::Open(TEAM.to_owned()));
+        }
         if let Some(i) = at {
-            if down && i + 1 < rows.len() {
+            if up && i == 0 && view == View::Inbox {
+                act = Some(Act::Select(TEAM.to_owned()));
+            } else if down && i + 1 < rows.len() {
                 act = Some(Act::Select(str_at(&rows[i + 1], "taskId").to_owned()));
             } else if up && i > 0 {
                 act = Some(Act::Select(str_at(&rows[i - 1], "taskId").to_owned()));
@@ -347,7 +357,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if wide {
         shell::split(
             ui,
-            |ui| from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), None, counts, &error, loading),
+            |ui| from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), None, digest.as_deref(), counts, &error, loading),
             |ui| {
                 let Some(id) = selected.as_deref() else {
                     if settled_down {
@@ -355,6 +365,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     }
                     return;
                 };
+                if id == TEAM {
+                    super::home::ui(app, ui);
+                    return;
+                }
                 if going.as_deref() != Some(id) {
                     from_bar = detail_bar(ui, view, &rows[at.expect("selected is a row")], snooze_key);
                 }
@@ -364,7 +378,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     } else {
         shell::content(ui, |ui| {
             let bar = at.map(|i| (&rows[i], snooze_key));
-            from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), bar, counts, &error, loading)
+            from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), bar, digest.as_deref(), counts, &error, loading)
                 .map(|a| match a {
                     Act::Select(id) => Act::Open(id),
                     other => other,
@@ -386,6 +400,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     };
     let pick = match act {
         Some(Act::Select(id)) => Some(id),
+        Some(Act::Open(id)) if id == TEAM => {
+            app.tab = crate::desktop::Tab::Home;
+            None
+        }
         Some(Act::Open(id)) => {
             app.task = Some(id.clone());
             Some(id)
@@ -429,6 +447,7 @@ fn list_pane(
     selected: Option<&str>,
     going: Option<&str>,
     bar: Option<(&Value, bool)>,
+    digest: Option<&str>,
     counts: Counts,
     error: &Option<String>,
     loading: bool,
@@ -490,16 +509,22 @@ fn list_pane(
         }
         return bulk;
     }
+    let mut act = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if let Some(digest) = digest {
+        ui.add_space(space::XS);
+        if team_row(ui, digest, selected == Some(TEAM)).clicked() {
+            act = Some(Act::Select(TEAM.to_owned()));
+        }
+    }
     if rows.is_empty() {
         if loading {
             ui.add_space(space::SM);
             w::loading(ui, &format!("Loading your {}", view.title().to_lowercase()));
         }
-        return bulk;
+        return bulk.or(act);
     }
 
-    let mut act = None;
-    ui.spacing_mut().item_spacing.y = 0.0;
     let today = Local::now().date_naive();
     let mut heading: Option<&str> = None;
     for r in rows {
@@ -633,6 +658,45 @@ fn row(ui: &mut egui::Ui, r: &Value, view: View, selected: bool, going: bool) ->
     p.galley(egui::pos2(x, line1 - t.size().y / 2.0), t, title_ink);
     p.galley(egui::pos2(x, line2 - why.size().y / 2.0), why, colour::TEXT_MUTED());
     p.galley(egui::pos2(right - age.size().x, line1 - age.size().y / 2.0), age, colour::TEXT_FAINT());
+    response
+}
+
+fn team_row(ui: &mut egui::Ui, digest: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::click());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Team: {digest}"));
+        info.selected = Some(selected);
+        info
+    });
+    let response = motion::operable(ui, response, radius::MD as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = if selected {
+        colour::SURFACE_ACTIVE()
+    } else {
+        motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER())
+    };
+    if fill != colour::TRANSPARENT() {
+        ui.painter().rect_filled(rect, radius::MD as f32, fill);
+    }
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let line1 = rect.top() + ROW_H * 0.34;
+    let line2 = rect.top() + ROW_H * 0.68;
+    let x = rect.left() + TEXT_X;
+    let room = (rect.right() - space::SM - x).max(0.0);
+    let title = w::truncated(ui, "Team", egui::FontId::new(text::BODY, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT(), room);
+    let line = w::truncated(ui, digest, egui::FontId::proportional(text::SMALL), colour::TEXT_MUTED(), room);
+    let p = ui.painter();
+    p.text(
+        egui::pos2(rect.left() + GLYPH_X + size::ICON_COL / 2.0, line1),
+        egui::Align2::CENTER_CENTER,
+        icon::USERS_THREE,
+        egui::FontId::proportional(text::HEADING),
+        colour::ACCENT(),
+    );
+    p.galley(egui::pos2(x, line1 - title.size().y / 2.0), title, colour::TEXT());
+    p.galley(egui::pos2(x, line2 - line.size().y / 2.0), line, colour::TEXT_MUTED());
     response
 }
 
