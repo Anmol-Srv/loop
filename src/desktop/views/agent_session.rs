@@ -617,7 +617,7 @@ pub(super) fn session_property(ui: &mut egui::Ui, task: &Value) {
             "Claude session {session_id}\n{}\n\nWhile it\u{2019}s open, the agent waits and won\u{2019}t run in the background.",
             tildify(cwd)
         );
-        if w::secondary(ui, "Open in cmux", true).on_hover_text(hint).clicked() {
+        if w::link(ui, "Open in cmux").on_hover_text(hint).clicked() {
             open_cmux(ui.ctx(), title, cwd, session_id);
         }
         if w::link(ui, "Copy").on_hover_text("Copy the attach command").clicked() {

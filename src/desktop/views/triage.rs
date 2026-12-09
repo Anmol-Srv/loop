@@ -35,17 +35,6 @@ pub(super) fn category_label(value: &str) -> &str {
         .map_or(value, |(_, l)| l)
 }
 
-/// One tinted chip per category, from the chip tones: every one of them
-/// clears 4.5:1 on its own fill.
-pub(super) fn category_tone(value: &str) -> c::Tone {
-    match value {
-        "bug" => c::Tone::Blocked,
-        "feature" => c::Tone::Agent,
-        "feedback" => c::Tone::Info,
-        _ => c::Tone::Quiet,
-    }
-}
-
 /// The projects a triaged task can be accepted into, from the list the
 /// Projects page keeps: (id, name), live ones only.
 pub(super) fn projects(net: &Net) -> Vec<(String, String)> {
@@ -713,7 +702,7 @@ pub(super) fn category_chip(
     editable: bool,
 ) -> Option<String> {
     let chip = match current {
-        Some(v) => c::chip(ui, category_label(v), category_tone(v), false),
+        Some(v) => c::chip(ui, category_label(v), c::Tone::Quiet, false),
         None if editable => c::chip(ui, "Category", c::Tone::Neutral, false),
         None => return None,
     };

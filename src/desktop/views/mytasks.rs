@@ -136,7 +136,7 @@ const BOARD_ORDER: [&str; 8] =
 /// them; the card menu's Move to reaches them before that.
 const BOARD_ALWAYS: [&str; 4] = ["open", "in_progress", "completed", "shipped"];
 /// Folded until opened: an ending worth keeping, not worth the room.
-const FOLDED_BY_DEFAULT: [&str; 4] = ["completed", "handoff", "shipped", "dropped"];
+const FOLDED_BY_DEFAULT: [&str; 2] = ["shipped", "dropped"];
 
 /// The status vocabulary, in the order it reads in the menu: both tracks' happy
 /// paths run left to right, then the two states either of them can land in.
@@ -176,11 +176,11 @@ const COLS: [Col; 6] = [
 const COLS_ALL: [Col; 7] = [
     Col::left("Task", COL_TASK),
     Col::left("Owner", COL_OWNER),
-    Col::fill("Description", COL_DESCRIPTION).rank(3),
+    Col::fill("Description", COL_DESCRIPTION).rank(4),
     Col::left("Priority", COL_PRIORITY).rank(1),
     Col::left("Status", COL_STATUS),
-    Col::left("Project", COL_PROJECT),
-    Col::right("Created", COL_CREATED).rank(2),
+    Col::left("Project", COL_PROJECT).rank(2),
+    Col::right("Created", COL_CREATED).rank(3),
 ];
 /// An avatar and a first name.
 const COL_OWNER: f32 = 110.0;
@@ -752,7 +752,7 @@ fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response
 /// A board column's narrowest: a title of two lines and a row of chips. The
 /// columns share the width when they all fit, and scroll sideways at this
 /// width when they do not.
-const COLUMN_W: f32 = 216.0;
+const COLUMN_W: f32 = 190.0;
 /// A column's floor, so an empty one is still a place to drop onto.
 const COLUMN_MIN_H: f32 = 160.0;
 

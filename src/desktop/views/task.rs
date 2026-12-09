@@ -1222,6 +1222,8 @@ fn rail(
             .map(|s| ((*s).to_owned(), status_label(s).to_owned()))
             .collect();
         let mut slot: Option<String> = None;
+        ui.spacing_mut().item_spacing.x = space::XS;
+        c::status_dot(ui, status);
         viz::value_select(ui, status_label(status), &options, &mut slot);
         if let Some(next) = slot.as_deref() {
             ask = r.moves.iter().copied().find(|s| *s == next).map(Ask::Move);

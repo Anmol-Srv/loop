@@ -111,6 +111,11 @@ pub fn state(ui: &mut Ui, label: &str, tone: Tone) -> Response {
     response
 }
 
+pub fn status_dot(ui: &mut Ui, status: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 18.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.0, status_tone(status).colours().2);
+}
+
 pub fn sentence(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()

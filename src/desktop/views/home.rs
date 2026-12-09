@@ -790,27 +790,16 @@ fn finished_row(ui: &mut egui::Ui, t: &Value) -> bool {
     r.on_hover_text(format!("{} \u{00B7} open the task", status_label(status))).clicked()
 }
 
-/// Team: everyone's live work as one stacked bar — in progress, ready to
-/// ship, blocked, not started — on a shared scale, so who is overloaded and
-/// who is stuck reads at a glance. A row filters the table to that person.
+/// Team: everyone's live work by state, as dots and words. A row filters the
+/// table to that person.
 fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String, String)> {
     let mut picked = None;
-    shell::section_with(ui, "Live work per person", |ui| {
-        ui.spacing_mut().item_spacing.x = space::MD;
-        for (label, c) in [("Not started", colour::TEXT_FAINT()), ("Blocked", colour::DANGER()), ("Ready to ship", colour::INFO()), ("In progress", colour::WARN())] {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                w::dot(ui, c);
-                ui.label(RichText::new(label).size(text::CAPTION).color(colour::TEXT_MUTED()));
-            });
-        }
-    });
+    shell::section_with(ui, "Live work per person", |_| {});
     ui.scope(|ui| {
         if d.team.is_empty() {
             w::muted(ui, "Nobody holds live work right now.");
             return;
         }
-        let peak = d.team.iter().map(Member::total).max().unwrap_or(1).max(1) as f32;
         for m in &d.team {
             let on = active == Some(m.id.as_str());
             let under = ui.painter().add(egui::Shape::Noop);
@@ -822,30 +811,17 @@ fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String,
                 let g = w::truncated(ui, first_name(&m.name), egui::FontId::proportional(text::SMALL),
                     colour::TEXT(), name_w);
                 ui.painter().galley(egui::pos2(nr.left(), nr.center().y - g.size().y / 2.0), g, colour::TEXT());
-                let summary = {
-                    let mut parts = Vec::new();
-                    if m.in_progress > 0 { parts.push(format!("{} in progress", m.in_progress)); }
-                    if m.to_ship > 0 { parts.push(format!("{} to ship", m.to_ship)); }
-                    if m.blocked > 0 { parts.push(format!("{} blocked", m.blocked)); }
-                    if m.open > 0 { parts.push(format!("{} not started", m.open)); }
-                    parts.join(" \u{00B7} ")
-                };
-                let text_w = 230.0_f32.min(ui.available_width() * 0.45);
-                let bar_room = (ui.available_width() - text_w - space::MD).max(40.0);
-                let (br, _) = ui.allocate_exact_size(egui::vec2(bar_room, size::ROW), egui::Sense::hover());
-                let total_w = bar_room * (m.total() as f32 / peak);
-                let mut x = br.left();
-                let p = ui.painter();
-                let track = egui::Rect::from_center_size(egui::pos2(br.center().x, br.center().y), egui::vec2(bar_room, 8.0));
-                p.rect_filled(track, 4.0, colour::LINE());
-                for (n, c) in [(m.in_progress, colour::WARN()), (m.to_ship, colour::INFO()), (m.blocked, colour::DANGER()), (m.open, colour::TEXT_FAINT())] {
-                    if n == 0 { continue; }
-                    let w_ = total_w * n as f32 / m.total() as f32;
-                    p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, track.top()), egui::vec2(w_, 8.0)), 4.0, c);
-                    x += w_;
+                ui.spacing_mut().item_spacing.x = space::LG;
+                for (n, words, tone) in [
+                    (m.in_progress, "in progress", c::Tone::Running),
+                    (m.to_ship, "to ship", c::Tone::Info),
+                    (m.blocked, "blocked", c::Tone::Blocked),
+                    (m.open, "not started", c::Tone::Neutral),
+                ] {
+                    if n > 0 {
+                        c::state(ui, &format!("{n} {words}"), tone);
+                    }
                 }
-                ui.add_space(space::MD);
-                ui.add(egui::Label::new(RichText::new(summary).size(text::CAPTION).color(colour::TEXT_MUTED())).truncate());
             });
             if on {
                 ui.painter().set(under, egui::Shape::rect_filled(r.rect, radius::SM as f32, colour::SURFACE_ACTIVE()));

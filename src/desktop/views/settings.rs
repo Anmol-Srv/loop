@@ -545,7 +545,7 @@ fn account_section(
                             .color(colour::TEXT()),
                     );
                     if !role.is_empty() {
-                        c::chip(ui, &c::sentence(role), c::Tone::Neutral, false);
+                        ui.label(RichText::new(c::sentence(role)).size(text::SMALL).color(colour::TEXT_MUTED()));
                     }
                 });
                 ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
@@ -566,15 +566,12 @@ fn account_section(
             ui.label(RichText::new(base_url).monospace().size(text::SMALL).color(colour::TEXT_2()));
         });
         row(ui, "Access", "", true, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                if scopes.is_empty() {
-                    w::muted(ui, "None");
-                }
-                for scope in scopes {
-                    c::chip(ui, &c::sentence(scope), c::Tone::Quiet, false);
-                }
-            });
+            if scopes.is_empty() {
+                w::muted(ui, "None");
+            } else {
+                let words: Vec<String> = scopes.iter().map(|s| c::sentence(s)).collect();
+                ui.label(RichText::new(words.join(", ")).size(text::BODY).color(colour::TEXT_2()));
+            }
         });
     });
     ui.label(

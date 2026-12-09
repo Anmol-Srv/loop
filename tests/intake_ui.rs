@@ -609,6 +609,17 @@ fn accept_from_the_task_page() {
 }
 
 #[test]
+fn dismiss_from_the_task_page_asks_in_place_first() {
+    let f = task_page_fixtures(BUG, true);
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, Some(BUG), (820.0, 1400.0), false);
+    p.button("Dismiss");
+    p.steps(6);
+    assert!(reason_field(&p) && p.has("Keep"), "one click asks for the reason");
+    assert!(!p.has("Dismissed."), "and dismisses nothing yet");
+}
+
+#[test]
 fn connect_offers_intake_as_a_role() {
     let f = base(me(ME));
     let app = RefCell::new(None);
