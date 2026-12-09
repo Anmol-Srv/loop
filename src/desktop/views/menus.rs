@@ -99,6 +99,9 @@ pub(super) fn project_items(
     if row && viz::menu_item(ui, "Open", false, None) {
         pick = Some(Pick::Open);
     }
+    if !row && viz::menu_item(ui, "Edit", false, (!can_write).then_some(READ_ONLY)) {
+        pick = Some(Pick::Edit);
+    }
     copy(ui, "Copy name", str_at(p, "name"));
     copy(ui, "Copy ID", str_at(p, "id"));
     viz::menu_rule(ui);

@@ -1010,10 +1010,7 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, r: &Row, my_person_id
             // A live delegate says more than "In progress" ever could: whether
             // it needs you right now or is just getting on with it. The task's
             // own status is still a hover away, not hidden.
-            let agent = t
-                .get("delegate")
-                .filter(|d| d.is_object() && !finished(t))
-                .and_then(|d| agent_status(d, mine));
+            let agent = live_state(t, mine);
             match agent {
                 Some((label, tone)) => {
                     c::state(ui, &label, tone).on_hover_text(status_label(status));
@@ -1056,6 +1053,11 @@ pub(super) fn agent_marker(ui: &mut egui::Ui, t: &Value) {
 /// hidden from a teammate; `mine` only decides whether "you" or the owner's
 /// name is who it is waiting on, the way `agent_session::now_line` already
 /// splits it for the session's own line.
+pub(super) fn live_state(t: &Value, mine: bool) -> Option<(String, c::Tone)> {
+    let done = t.get("doneAt").is_some_and(|v| !v.is_null()) || str_at(t, "status") == Some("dropped");
+    t.get("delegate").filter(|d| d.is_object() && !done).and_then(|d| agent_status(d, mine))
+}
+
 pub(super) fn agent_status(d: &Value, mine: bool) -> Option<(String, c::Tone)> {
     let state = d.get("state").and_then(Value::as_str)?;
     Some(match state {
@@ -1161,7 +1163,7 @@ fn days_since(raw: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn me_str(app: &App, key: &str) -> String {
+pub(super) fn me_str(app: &App, key: &str) -> String {
     app.net
         .as_ref()
         .and_then(|n| n.data("__me"))

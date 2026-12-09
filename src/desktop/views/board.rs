@@ -750,9 +750,6 @@ fn headline(
     let mut pick = None;
     shell::toolbar_trailing(ui, |ui| {
         viz::more(ui, |ui| pick = project_items(ui, head, can_write, false));
-        if can_write && w::ghost(ui, "Edit").on_hover_text("Edit name and description").clicked() {
-            edit = true;
-        }
     });
     let title = ui.add(
         egui::Label::new(
@@ -766,8 +763,11 @@ fn headline(
     );
     shell::title_seen(ui, title.rect);
     viz::context_menu(&title, |ui| pick = project_items(ui, head, can_write, false));
-    if let Some(Pick::Act(act)) = pick {
-        *ask = Some(project_ask(head, act));
+    edit |= can_write && title.double_clicked();
+    match pick {
+        Some(Pick::Act(act)) => *ask = Some(project_ask(head, act)),
+        Some(Pick::Edit) => edit = true,
+        _ => {}
     }
     if edit {
         let description = str_at(head, "description");
@@ -1520,7 +1520,7 @@ fn table(
         TABLE,
         &COLS,
         rows.len(),
-        |row, i| task_row(row, rows[i]),
+        |row, i| task_row(row, rows[i], &viewer.me),
         |ui, i| {
             if let Some(pick) = task_items(ui, rows[i], viewer, true) {
                 *picked = Some((rows[i].clone(), pick));
@@ -1535,7 +1535,7 @@ fn table(
     }
 }
 
-fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value) {
+fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str) {
     let status = str_at(t, "status");
     // Only when the status column does not already say so: "blocked" twice on
     // one row is one fact wearing two chips.
@@ -1577,6 +1577,8 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value) {
     row.at(4, |ui| {
         if archived(t) {
             archived_chip(ui);
+        } else if let Some((label, tone)) = super::home::live_state(t, str_at(t, "assigneePersonId") == me) {
+            c::state(ui, &label, tone).on_hover_text(status_label(status));
         } else {
             c::state(ui, status_label(status), c::status_tone(status));
         }

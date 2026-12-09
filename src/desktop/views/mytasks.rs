@@ -508,10 +508,7 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
         } else {
             // A live delegate says "you" on your own rows and the owner's name
             // on a teammate's — the same split home's team-wide table makes.
-            let agent = t
-                .get("delegate")
-                .filter(|d| d.is_object() && !done)
-                .and_then(|d| super::home::agent_status(d, mine));
+            let agent = super::home::live_state(t, mine);
             match agent {
                 Some((label, tone)) => {
                     c::state(ui, &label, tone).on_hover_text(status_label(status));
@@ -850,13 +847,10 @@ fn column(
     // A drop target only for a card that would actually change status here.
     let target = can_move
         && zone.dnd_hover_payload::<Drag>().is_some_and(|d| d.from != g.key);
-    let (fill, stroke) = if target {
-        (colour::ACCENT_SOFT(), egui::Stroke::new(1.5, colour::ACCENT()))
-    } else {
-        (colour::CHROME(), egui::Stroke::new(1.0, colour::LINE_SOFT()))
-    };
-    ui.painter().set(bg, egui::Shape::rect_filled(rect, radius::LG, fill));
-    ui.painter().rect_stroke(rect, radius::LG as f32, stroke, egui::StrokeKind::Inside);
+    if target {
+        ui.painter().set(bg, egui::Shape::rect_filled(rect, radius::LG, colour::ACCENT_SOFT()));
+        ui.painter().rect_stroke(rect, radius::LG as f32, egui::Stroke::new(1.5, colour::ACCENT()), egui::StrokeKind::Inside);
+    }
     if can_move {
         if let Some(d) = zone.dnd_release_payload::<Drag>() {
             if d.from != g.key {
