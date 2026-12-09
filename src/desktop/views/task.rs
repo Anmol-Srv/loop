@@ -2726,7 +2726,7 @@ fn activity(
         let (draft, hint) = if to_agent {
             (&mut local.session.instruction, format!("Tell {}\u{2026}  Cmd+Enter to send", tell.unwrap_or_default()))
         } else {
-            (&mut local.note, "Leave a note for the team\u{2026} Cmd+Enter to post".to_owned())
+            (&mut local.note, "Note to everyone on this task, @name to bring someone in\u{2026} Cmd+Enter to post".to_owned())
         };
         let box_ = w::field_multiline(ui, "", draft, 2, &hint);
         let empty = draft.trim().is_empty();

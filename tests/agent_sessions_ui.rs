@@ -426,7 +426,7 @@ fn one_composer_switches_between_the_team_and_the_agent() {
     let with_switch = p.harness.query_all_by_label("Team").count();
     p.harness.query_all_by_label("Team").last().unwrap().click();
     p.steps(2);
-    assert!(p.placeholder("Leave a note for the team"));
+    assert!(p.placeholder("Note to everyone on this task"));
     assert!(!p.placeholder("Tell Hermes"));
     assert!(p.has("Post"));
     drop(p);
@@ -434,7 +434,7 @@ fn one_composer_switches_between_the_team_and_the_agent() {
     let f = task_fixtures("working", false);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
-    assert!(p.placeholder("Leave a note for the team"));
+    assert!(p.placeholder("Note to everyone on this task"));
     assert_eq!(p.harness.query_all_by_label("Team").count(), with_switch - 1, "no switch when there is no agent to tell");
 }
 
