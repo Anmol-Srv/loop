@@ -666,7 +666,7 @@ fn agents_page_is_cards_with_a_menu_and_revoked_tucked_away() {
     f.push(("agents:mine", my_agents()));
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Agents, None, (1440.0, 1300.0), false, false);
-    assert!(p.has("Skill: yes") && p.has("Watcher: no"));
+    assert!(p.has("Skill out of date \u{00B7} Watcher not running"));
     assert!(p.has("Continue setup"), "a waiting agent offers the way back in");
     assert!(p.has("Revoked"));
     assert!(!p.has("Hermes (old Mac)"), "revoked agents stay folded");

@@ -54,6 +54,14 @@ const SKILLS: [(&str, &str, &str); 1] = [(
     include_str!("../../../agent-kit/loop-agents/SKILL.md"),
 )];
 
+fn current_skill_version() -> &'static str {
+    include_str!("../../../agent-kit/airtribe-agent/SKILL.md")
+        .lines()
+        .find_map(|l| l.strip_prefix("version:"))
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
 /// How often the last step asks whether the agent has said hello.
 const HELLO_POLL: Duration = Duration::from_secs(2);
 
@@ -452,9 +460,6 @@ fn render(app: &mut App, ui: &mut egui::Ui, local: &mut Local) {
         act = grid(ui, &live);
     }
 
-    ui.add_space(space::XL);
-    skills_section(ui);
-
     if !revoked.is_empty() {
         ui.add_space(space::XL);
         face::disclosure(
@@ -646,6 +651,12 @@ fn setup_guide(ui: &mut egui::Ui, seed: &str) {
         ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
         ui.add_space(space::SM);
 
+        skills_section(ui);
+        ui.add_space(space::LG);
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
+        ui.add_space(space::SM);
+
         w::caption(ui, "What the globe means");
         ui.add_space(space::XS);
         guide_legend(ui, seed);
@@ -656,8 +667,7 @@ fn setup_guide(ui: &mut egui::Ui, seed: &str) {
 fn skills_section(ui: &mut egui::Ui) {
     w::caption(ui, "Skills");
     ui.add_space(space::XS);
-    w::card_list(ui, |ui| {
-        ui.set_width(ui.available_width());
+    {
         for (name, about, body) in SKILLS {
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if w::secondary(ui, "Install for Claude Code", true).clicked() {
@@ -681,7 +691,7 @@ fn skills_section(ui: &mut egui::Ui) {
                 });
             });
         }
-    });
+    }
 }
 
 /// Skills installed on this Mac that differ from the copy in this build.
@@ -974,8 +984,10 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                     .and_then(Value::as_array)
                     .map(|d| d.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())
                     .unwrap_or_default();
-                let setup = a.get("setup").filter(|s| s.is_object());
-                if !days.is_empty() || setup.is_some() {
+                let warning = has(a, Role::Work)
+                    .then(|| a.get("setup").filter(|s| s.is_object()).and_then(setup_warning))
+                    .flatten();
+                if !days.is_empty() || warning.is_some() {
                     ui.add_space(space::XS);
                     let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                     ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
@@ -988,8 +1000,8 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                         });
                     });
                 }
-                if let Some(s) = setup {
-                    setup_checks(ui, s, true);
+                if let Some(warning) = warning {
+                    ui.add(egui::Label::new(RichText::new(warning).size(text::SMALL).color(colour::WARN())).wrap());
                 }
             })
             .response
@@ -1046,6 +1058,23 @@ fn intake_stats(ui: &mut egui::Ui, a: &Value) {
         }
     });
     w::caption(ui, "Files into your Inbox, each task labelled Slack.");
+}
+
+fn setup_warning(setup: &Value) -> Option<String> {
+    let flag = |k: &str| setup.get(k).and_then(Value::as_bool);
+    let current = current_skill_version();
+    let mut problems = Vec::new();
+    let behind = |v: &str| !current.is_empty() && v.trim_start_matches('v') != current;
+    if setup.get("skill").and_then(Value::as_str).is_some_and(behind) {
+        problems.push("Skill out of date");
+    }
+    if flag("mcp") == Some(false) {
+        problems.push("MCP not registered");
+    }
+    if flag("watcher") == Some(false) {
+        problems.push("Watcher not running");
+    }
+    (!problems.is_empty()).then(|| problems.join(" \u{00B7} "))
 }
 
 /// The three things a good setup reports, as ticks, crosses and dashes.
@@ -1755,7 +1784,19 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{per_row, valid_handle};
+    use super::{per_row, setup_warning, valid_handle};
+    use serde_json::json;
+
+    #[test]
+    fn setup_warns_only_on_what_is_wrong() {
+        let current = super::current_skill_version();
+        assert_eq!(setup_warning(&json!({"skill": current, "mcp": true, "watcher": true})), None);
+        assert_eq!(setup_warning(&json!({"mcp": true})), None);
+        assert_eq!(
+            setup_warning(&json!({"skill": "0.1.0", "mcp": false, "watcher": false})).as_deref(),
+            Some("Skill out of date \u{00B7} MCP not registered \u{00B7} Watcher not running")
+        );
+    }
 
     #[test]
     fn handles() {
