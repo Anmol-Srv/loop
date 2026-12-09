@@ -380,6 +380,34 @@ async fn archive(state: &AppState, days: i32) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Default, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Today {
+    pub accepted: i64,
+    pub plans: i64,
+    pub answered: i64,
+    pub shipped: i64,
+    pub blocked: i64,
+    pub archived: i64,
+}
+
+pub async fn today<'e>(db: impl PgExecutor<'e>) -> AppResult<Today> {
+    Ok(sqlx::query_as(
+        "WITH mine AS (SELECT * FROM change WHERE actor = 'Autopilot' AND created_at > now() - interval '1 day')
+         SELECT
+           (SELECT count(*) FROM mine c JOIN task_source ts ON ts.task_id = c.target_id
+             WHERE c.patch->>'status' = 'open') AS accepted,
+           (SELECT count(*) FROM task_plan WHERE auto_approved AND decided_at > now() - interval '1 day') AS plans,
+           (SELECT count(*) FROM note WHERE kind = 'answer' AND author_id IS NULL AND agent_id IS NULL
+               AND created_at > now() - interval '1 day') AS answered,
+           (SELECT count(*) FROM mine WHERE patch->>'status' IN ('shipped', 'completed', 'handoff')) AS shipped,
+           (SELECT count(*) FROM mine WHERE patch->>'status' = 'blocked') AS blocked,
+           (SELECT count(*) FROM mine WHERE patch ? 'archived') AS archived",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

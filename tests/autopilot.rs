@@ -239,4 +239,8 @@ async fn the_sweep_answers_waiting_questions_blocks_and_archives(pool: PgPool) {
         .await
         .unwrap();
     assert!(archived);
+
+    let today = ok(&pool, "GET", "/api/user/home", &w.owner, Value::Null).await["autopilot"].clone();
+    assert_eq!((today["answered"].as_i64(), today["blocked"].as_i64(), today["archived"].as_i64()),
+        (Some(1), Some(1), Some(1)), "{today}");
 }
