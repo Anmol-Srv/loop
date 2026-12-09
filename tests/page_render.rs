@@ -97,17 +97,35 @@ fn stage(shot: &Shot, app: &mut App) {
 
 /// Clicks a `Shot` needs once the page has loaded: popups only exist after
 /// one, and a render that starts every page closed never shows them.
-fn interact(shot: &Shot, harness: &mut Harness<'_>) {
+fn interact(shot: &Shot, narrow: bool, harness: &mut Harness<'_>) {
     const FILED: &str = "Learners cannot submit assignments on the PM cohort";
     const ASSIGNED: &str = "Wire the new rating fields";
     let first = match shot.name {
         "inbox" | "inbox-dismiss" | "inbox-snooze" => Some(FILED),
-        "inbox-settle" => Some(ASSIGNED),
+        "inbox-settle" | "inbox-settled" => Some(ASSIGNED),
         _ => None,
     };
     if let Some(node) = first.and_then(|l| harness.query_by_label(l)) {
         node.click();
         for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+        if narrow && shot.name != "inbox-dismiss" {
+            if let Some(back) = harness.query_all_by_label("Inbox").last() {
+                back.click();
+            }
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(25));
+                harness.step();
+            }
+        }
+    }
+    if shot.name == "inbox-settled" {
+        if let Some(settle) = harness.query_by_label("Settle") {
+            settle.click();
+        }
+        for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(25));
             harness.step();
         }
@@ -202,7 +220,8 @@ fn pages() {
             continue;
         }
         for (width, label) in WIDTHS {
-            render(shot, width, label, &url, &token);
+            std::thread::scope(|s| s.spawn(|| render(shot, width, label, &url, &token)).join())
+                .expect("render panicked");
         }
     }
 }
@@ -242,8 +261,35 @@ fn render(shot: &Shot, width: f32, label: &str, url: &str, token: &str) {
             slot.as_mut().unwrap().frame(ui);
         });
 
-    // Step until every request has landed and a few quiet frames have passed,
-    // so what is drawn is the loaded page rather than its spinner.
+    settle(&mut harness, &app);
+
+    interact(shot, label == "narrow", &mut harness);
+
+    // RENDER_TAG keeps a second palette's shots beside the first, not over them.
+    let tag = std::env::var("RENDER_TAG").map(|t| format!("-{t}")).unwrap_or_default();
+    let path = format!("docs/design-mocks/render/pages/{}-{label}{tag}.png", shot.name);
+    harness.render().expect("render").save(&path).expect("write png");
+    eprintln!("wrote {path}");
+    let put_back = match shot.name {
+        "inbox-settle" => harness.query_by_label("Undo"),
+        "inbox-settled" => harness.query_by_label("Move to Inbox"),
+        _ => None,
+    };
+    if let Some(button) = put_back {
+        button.click();
+        settle(&mut harness, &app);
+    }
+    if shot.name == "mytasks-board" {
+        if let Some(list) = harness.query_by_label("List view") {
+            list.click();
+            harness.step();
+        }
+    }
+}
+
+/// Step until every request has landed and a few quiet frames have passed,
+/// so what is drawn is the loaded page rather than its spinner.
+fn settle(harness: &mut Harness<'_>, app: &RefCell<Option<App>>) {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut quiet = 0;
     while quiet < 6 && Instant::now() < deadline {
@@ -256,19 +302,5 @@ fn render(shot: &Shot, width: f32, label: &str, url: &str, token: &str) {
             .map(|n| n.inflight.values().any(|b| *b))
             .unwrap_or(false);
         quiet = if busy { 0 } else { quiet + 1 };
-    }
-
-    interact(shot, &mut harness);
-
-    // RENDER_TAG keeps a second palette's shots beside the first, not over them.
-    let tag = std::env::var("RENDER_TAG").map(|t| format!("-{t}")).unwrap_or_default();
-    let path = format!("docs/design-mocks/render/pages/{}-{label}{tag}.png", shot.name);
-    harness.render().expect("render").save(&path).expect("write png");
-    eprintln!("wrote {path}");
-    if shot.name == "mytasks-board" {
-        if let Some(list) = harness.query_by_label("List view") {
-            list.click();
-            harness.step();
-        }
     }
 }
