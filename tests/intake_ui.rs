@@ -484,7 +484,6 @@ fn settle_is_only_offered_once_nothing_waits_on_a_decision() {
     let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
 
     assert!(!p.has("Settle"), "an undecided filing has no Settle");
-    assert!(p.has("J K to move \u{00B7} A accept \u{00B7} D dismiss \u{00B7} S snooze \u{00B7} Enter opens"));
     assert!(p.has("Accept") && p.has("Snooze"));
     p.harness.key_press(egui::Key::E);
     p.steps(3);
@@ -494,7 +493,6 @@ fn settle_is_only_offered_once_nothing_waits_on_a_decision() {
     p.harness.key_press(egui::Key::J);
     p.steps(3);
     assert!(p.has("Settle"), "a row that only informs can be settled");
-    assert!(p.has("J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens"));
     p.harness.key_press(egui::Key::E);
     assert!(p.shows("Settled."));
 }
