@@ -113,7 +113,11 @@ pub fn state(ui: &mut Ui, label: &str, tone: Tone) -> Response {
 
 pub fn status_dot(ui: &mut Ui, status: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 18.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.0, status_tone(status).colours().2);
+    ui.painter().circle_filled(rect.center(), 3.0, status_colour(status));
+}
+
+pub fn status_colour(status: &str) -> egui::Color32 {
+    status_tone(status).colours().2
 }
 
 pub fn sentence(s: &str) -> String {

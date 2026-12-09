@@ -817,11 +817,13 @@ fn list(
     // The column labels ride on the first open group only; every group below
     // lines up under them.
     let mut header = true;
+    let mut after_open = false;
     for (gi, g) in groups.iter().enumerate() {
         let open = !folded.contains(&g.key);
         if gi > 0 {
-            ui.add_space(space::MD);
+            ui.add_space(if after_open { space::MD } else { space::XXS - ui.spacing().item_spacing.y });
         }
+        after_open = open;
         if group_header(ui, g, open).clicked() {
             if open {
                 folded.push(g.key.clone());
@@ -886,7 +888,7 @@ fn list(
 /// A group's heading in the list: a caret that folds it, its dot, its name
 /// and how many. The whole row is the target.
 fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL + space::SM), egui::Sense::click());
     response.widget_info(|| {
         let state = if open { "expanded" } else { "collapsed" };
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{}, {}, {state}", g.label, g.count))
@@ -898,7 +900,7 @@ fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response
     if fill != colour::TRANSPARENT() {
         p.rect_filled(rect, radius::SM as f32, fill);
     }
-    let mut x = rect.left() + space::XS;
+    let mut x = rect.left() + space::SM;
     p.text(
         egui::pos2(x + space::SM, rect.center().y),
         egui::Align2::CENTER_CENTER,

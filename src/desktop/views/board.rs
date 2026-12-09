@@ -817,9 +817,7 @@ fn rail(
         let options: Vec<(String, String)> =
             owned(&PROJECT_STATUSES).into_iter().filter(|(v, _)| v != status).collect();
         let mut slot = None;
-        ui.spacing_mut().item_spacing.x = space::XS;
-        c::status_dot(ui, status);
-        viz::value_select(ui, status_label(status), &options, &mut slot);
+        viz::dot_value_select(ui, c::status_colour(status), status_label(status), &options, &mut slot);
         if let Some(next) = slot {
             requests.push(Request::Patch(json!({ "status": next })));
         }

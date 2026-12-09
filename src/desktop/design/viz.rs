@@ -334,6 +334,7 @@ const CARET_W: f32 = 7.0;
 const CARET_H: f32 = 4.0;
 /// The gutter the caret sits in, so a label never crowds it.
 const CARET_COL: f32 = 14.0;
+const LEAD_DOT: f32 = 6.0;
 /// A popup is at least this wide whatever the control measured — a two-word
 /// filter should not open a two-word menu.
 const MENU_MIN_W: f32 = 180.0;
@@ -358,19 +359,20 @@ const TICK_STROKE: f32 = 2.0;
 /// `caret` is for the ones that open a menu. A toggle that draws a caret is
 /// promising a popup it does not have.
 pub fn filter(ui: &mut Ui, label: &str, active: bool, caret: bool) -> Response {
-    filter_with(ui, label, active, caret, false)
+    filter_with(ui, label, active, caret, false, None)
 }
 
-fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool) -> Response {
+fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool, lead: Option<Color32>) -> Response {
     let font = egui::FontId::new(
         text::SMALL,
         egui::FontFamily::Name(if active && !quiet { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
     );
     let ink = if active { colour::TEXT() } else { colour::TEXT_2() };
     let caret_w = if caret { CARET_COL } else { 0.0 };
+    let lead_w = if lead.is_some() { LEAD_DOT + space::XS } else { 0.0 };
     // Never wider than the space it is given: in a narrow properties rail a
     // long project name must truncate, not push the rail past the window.
-    let room = (ui.available_width() - space::MD * 2.0 - caret_w).max(space::XL);
+    let room = (ui.available_width() - space::MD * 2.0 - caret_w - lead_w).max(space::XL);
     let set = ui.spacing().interact_size.x;
     let cap = match (quiet, set >= size::PICKER_W) {
         (true, _) => room,
@@ -382,7 +384,7 @@ fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool)
     // be". Honouring it is what lets a form make every control in a row one
     // width by setting a single value in its scope, instead of each control
     // sizing to whatever its label happens to say.
-    let width = (galley.size().x + space::MD * 2.0 + caret_w).max(ui.spacing().interact_size.x);
+    let width = (galley.size().x + space::MD * 2.0 + caret_w + lead_w).max(ui.spacing().interact_size.x);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
     // Painted by hand, so it says what it is for the accessibility tree
     // itself: a screen reader, and the test harness that clicks by label,
@@ -402,13 +404,16 @@ fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool)
     };
     // A value's words line up with a plain value's in the same column; its fill reaches into the gap before it.
     let (face, x) = if quiet {
-        (rect.translate(Vec2::new(-space::SM, 0.0)), rect.left())
+        (rect.translate(Vec2::new(-space::SM, 0.0)), rect.left() + lead_w)
     } else {
-        (rect, rect.left() + space::MD)
+        (rect, rect.left() + space::MD + lead_w)
     };
     let p = ui.painter();
     if fill != colour::TRANSPARENT() {
         p.rect_filled(face, radius::SM as f32, fill);
+    }
+    if let Some(dot) = lead {
+        p.circle_filled(egui::pos2(x - lead_w + LEAD_DOT / 2.0, rect.center().y), LEAD_DOT / 2.0, dot);
     }
     p.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
     if caret && (!quiet || hot || open) {
@@ -555,7 +560,7 @@ pub fn select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, any, options, slot, false, false)
+    select_styled(ui, any, options, slot, false, false, None)
 }
 
 /// A `select` whose resting label is the thing's current value, not a
@@ -571,7 +576,17 @@ pub fn value_select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, current, options, slot, true, true)
+    select_styled(ui, current, options, slot, true, true, None)
+}
+
+pub fn dot_value_select(
+    ui: &mut Ui,
+    dot: Color32,
+    current: &str,
+    options: &[(String, String)],
+    slot: &mut Option<String>,
+) -> Response {
+    select_styled(ui, current, options, slot, true, true, Some(dot))
 }
 
 pub fn setting_select(
@@ -580,7 +595,7 @@ pub fn setting_select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, current, options, slot, true, false)
+    select_styled(ui, current, options, slot, true, false, None)
 }
 
 fn select_styled(
@@ -590,6 +605,7 @@ fn select_styled(
     slot: &mut Option<String>,
     resting_is_value: bool,
     quiet: bool,
+    lead: Option<Color32>,
 ) -> Response {
     let shown = slot
         .as_deref()
@@ -597,7 +613,7 @@ fn select_styled(
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| any.to_owned());
 
-    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet);
+    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet, lead);
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())
@@ -685,7 +701,7 @@ pub fn tag_picker(
             ui.spacing_mut().item_spacing = egui::vec2(space::XS, space::XS);
             // The control first: badges after it can wrap without moving the
             // popup out from under the pointer.
-            let trigger = filter_with(ui, add_label, false, true, quiet);
+            let trigger = filter_with(ui, add_label, false, true, quiet, None);
             for id in chosen.iter() {
                 if let Some(t) = options.iter().find(|t| t.id == id) {
                     if super::cards::removable_badge(ui, t.name, t.hue, t.ink) {
@@ -1357,7 +1373,7 @@ pub fn clear(ui: &mut Ui) -> Response {
 /// picked or cleared, so a caller that saves on change can ask `changed()`.
 pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>, quiet: bool) -> Response {
     let shown = value.map(|d| d.format("%-d %b %Y").to_string());
-    let mut response = filter_with(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true, quiet);
+    let mut response = filter_with(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true, quiet, None);
 
     // Which month the popup is showing. Reset to the value (or today) each
     // time the control is opened, so it never opens on a month you paged to
