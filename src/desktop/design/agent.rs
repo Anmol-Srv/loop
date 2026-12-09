@@ -437,14 +437,13 @@ pub fn check(ui: &mut Ui, label: &str, ok: Option<bool>, detail: &str) -> Respon
     r
 }
 
-/// A quiet "Only you can see this", with a painted lock.
+pub const PRIVATE: &str = "Only you can see this";
+
 pub fn private_label(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XXS;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(text::CAPTION + 1.0), Sense::hover());
-        glyph::lock(ui.painter(), rect.center(), rect.width(), colour::TEXT_MUTED());
-        ui.label(RichText::new("Only you can see this").size(text::CAPTION).color(colour::TEXT_MUTED()));
-    });
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(text::CAPTION + 1.0), Sense::hover());
+    glyph::lock(ui.painter(), rect.center(), rect.width(), colour::TEXT_MUTED());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, PRIVATE));
+    response.on_hover_text(PRIVATE);
 }
 
 /// A row that opens and closes what is under it: an eased caret, a label, a

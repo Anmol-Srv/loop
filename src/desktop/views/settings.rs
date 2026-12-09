@@ -234,14 +234,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 /// `Tab::Settings`'s spot in the main window.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let can_write = app.can_write();
-    let scopes = app.scopes.clone();
-
     let is_admin;
     let me_name;
     let me_email;
     let me_role;
     let me_department;
-    let base_url;
     {
         let net = app.net.as_mut().expect("signed in");
         want_folders(net);
@@ -258,7 +255,6 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         me_name = Some(field("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| me_email.clone());
         me_role = field("role");
         me_department = field("department");
-        base_url = net.base_url.clone();
     }
 
     // Members only shows for an admin; a stale selection (a role that
@@ -279,7 +275,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     pane(ui, section, |ui| match section {
         Section::Updates => super::updates::section(ui, &me),
         Section::Account => {
-            if account_section(ui, &me_name, &me_email, &me_role, &me_department, &scopes, &base_url) {
+            if account_section(ui, &me_name, &me_email, &me_role, &me_department) {
                 app.sign_out();
                 crate::desktop::views::chrome::forget_workspaces(ui.ctx());
                 app.settings.window_open = false;
@@ -535,8 +531,6 @@ fn account_section(
     email: &str,
     role: &str,
     department: &str,
-    scopes: &[String],
-    base_url: &str,
 ) -> bool {
     ui.scope(|ui| {
         ui.set_width(ui.available_width());
@@ -568,17 +562,6 @@ fn account_section(
                 w::muted(ui, "None");
             } else {
                 ui.label(RichText::new(c::sentence(department)).size(text::BODY).color(colour::TEXT_2()));
-            }
-        });
-        row(ui, "Server", "", true, |ui| {
-            ui.label(RichText::new(base_url).monospace().size(text::SMALL).color(colour::TEXT_2()));
-        });
-        row(ui, "Access", "", true, |ui| {
-            if scopes.is_empty() {
-                w::muted(ui, "None");
-            } else {
-                let words: Vec<String> = scopes.iter().map(|s| c::sentence(s)).collect();
-                ui.label(RichText::new(words.join(", ")).size(text::BODY).color(colour::TEXT_2()));
             }
         });
     });

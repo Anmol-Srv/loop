@@ -105,6 +105,9 @@ pub(super) fn project_items(
     }
     copy(ui, "Copy name", str_at(p, "name"));
     copy(ui, "Copy ID", str_at(p, "id"));
+    if !str_at(p, "key").is_empty() {
+        copy(ui, "Copy key", str_at(p, "key"));
+    }
     viz::menu_rule(ui);
     pick.or(lifecycle(ui, p, can_write, "project", None))
 }
@@ -289,6 +292,32 @@ pub(super) fn held(t: &Value) -> bool {
     t.get("delegate")
         .filter(|d| d.is_object())
         .is_some_and(|d| !matches!(str_at(d, "state"), "done" | "stopped"))
+}
+
+pub(super) fn can_hand_off(t: &Value, viewer: &Viewer) -> bool {
+    let mine = !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me;
+    mine && !held(t) && !finished(t) && str_at(t, "status") != "triage" && !viewer.agents.is_empty()
+}
+
+pub(super) fn hand_off_button(ui: &mut egui::Ui, viewer: &Viewer, key: bool, enabled: bool) -> Option<Pick> {
+    let response = w::keyed(ui, "Hand off", "H", w::Emphasis::Primary, enabled);
+    match viewer.agents.as_slice() {
+        [(id, name)] => (enabled && (response.clicked() || key)).then(|| Pick::Handoff(id.clone(), name.clone())),
+        many => {
+            if enabled && key {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+            }
+            let mut pick = None;
+            viz::click_menu(&response, |ui| {
+                for (id, name) in many {
+                    if viz::menu_item(ui, name, false, None) {
+                        pick = Some(Pick::Handoff(id.clone(), name.clone()));
+                    }
+                }
+            });
+            pick
+        }
+    }
 }
 
 pub(super) fn finished(t: &Value) -> bool {

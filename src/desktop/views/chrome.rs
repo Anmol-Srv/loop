@@ -345,13 +345,7 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
         colour::TEXT(),
         room,
     );
-    // The server under the name, beside the role: with a hosted and a local
-    // one both in play, a write to the wrong one is the mistake to prevent.
-    let sub = [sentence(who.role), who.host.to_owned()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{00B7} ");
+    let sub = sentence(who.role);
     let sub = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT(), room);
     let top = rect.center().y - (name.size().y + sub.size().y) / 2.0;
     let sub_y = top + name.size().y;

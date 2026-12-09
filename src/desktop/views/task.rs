@@ -38,7 +38,7 @@ use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
 use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROSE_W};
 use crate::desktop::design::{
-    avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
+    agent as face, avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
 };
 use crate::desktop::net::memo;
@@ -228,6 +228,7 @@ struct Local {
     /// An artifact POST is out. Its reply is what releases the PATCH behind it.
     attaching: bool,
     note: String,
+    to_team: bool,
     posting_note: bool,
     /// A failed note POST. Kept apart from `notice`, which belongs to a move.
     note_error: Option<String>,
@@ -271,6 +272,7 @@ impl Local {
             prompt: None,
             attaching: false,
             note: String::new(),
+            to_team: false,
             posting_note: false,
             note_error: None,
             saving: false,
@@ -598,6 +600,10 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
         plans_loaded,
     });
 
+    let tell = delegate
+        .filter(|_| mine && delegated)
+        .map(|d| session::short_name(str_of(d, "name").unwrap_or("The agent")));
+    let next = next_step(&task, mine, private, panel.as_ref().map_or(&[], |s| s.plans), &viewer);
     let mut editing = false;
     shell::with_rail(
         ui,
@@ -605,7 +611,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             shell::Part::Header => {
                 editing = headline(
                     ui, net, task_id, &task, &status, track, &moves, can_act, can_write,
-                    delegated, &viewer, local,
+                    delegated, &viewer, next, local,
                 );
                 if let Some(s) = &panel {
                     if let Some(ask) = session::pinned(ui, s, &mut local.session) {
@@ -629,7 +635,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
                 }
 
                 shell::divider(ui);
-                activity(ui, net, task_id, &task, delegate, private, local);
+                activity(ui, net, task_id, &task, delegate, private, tell, local);
             }
         },
         |ui| {
@@ -670,6 +676,8 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             start_move(net, task_id, &status, next, local);
         }
         Some(Ask::NewLabel(body)) => net.post(NEW_LABEL_KEY, "/api/user/labels", body),
+        Some(Ask::AddFile) => pick_files(ui.ctx(), local),
+        Some(Ask::Logs) => local.session.logs_open = !local.session.logs_open,
         Some(Ask::AddLink) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
         Some(Ask::Details(mut body)) => {
             if let Some(ids) = body.get("labelIds").and_then(Value::as_array) {
@@ -730,6 +738,24 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
 
 // ---------------------------------------------------------------- the top
 
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Answer,
+    ApprovePlan,
+    HandOff,
+}
+
+fn next_step(task: &Value, mine: bool, private: bool, plans: &[Value], viewer: &Viewer) -> Option<Next> {
+    let state = task.get("delegate").filter(|d| d.is_object()).and_then(|d| str_of(d, "state"));
+    let plan_waits = plans.first().is_some_and(|p| p.get("decision").is_none_or(Value::is_null));
+    match state {
+        Some("needs_input") if mine => Some(Next::Answer),
+        Some("plan_review") if private && plan_waits => Some(Next::ApprovePlan),
+        _ if super::menus::can_hand_off(task, viewer) => Some(Next::HandOff),
+        _ => None,
+    }
+}
+
 /// The title and description while Edit is open, with what they were when
 /// editing began, so a save sends only what the person changed.
 #[derive(Clone)]
@@ -763,6 +789,7 @@ fn headline(
     can_write: bool,
     delegated: bool,
     viewer: &Viewer,
+    next: Option<Next>,
     local: &mut Local,
 ) -> bool {
     let busy = local.patching
@@ -851,6 +878,10 @@ fn headline(
             && local.dismissing.is_none()
             && local.removing_task.is_none()
             && ui.ctx().memory(|m| m.top_modal_layer().is_none());
+        let hand_key = next == Some(Next::HandOff)
+            && keys_free
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::H));
+        let mut approve_plan = false;
         let mut keep = false;
         let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
@@ -907,15 +938,35 @@ fn headline(
             if deciding && pick.is_none() {
                 pick = super::triage::page_actions(ui, task);
                 local.dismiss_at = Some(ui.min_rect().left());
-            } else if let Some((copy, next)) = action {
-                if w::primary(ui, copy, !busy).clicked() {
-                    go = Some(next);
+            } else {
+                match next {
+                    Some(Next::Answer) => {
+                        if w::primary(ui, "Answer", !busy).clicked() {
+                            local.session.focus_answer = true;
+                        }
+                    }
+                    Some(Next::ApprovePlan) => approve_plan = w::primary(ui, "Approve plan", !busy).clicked(),
+                    Some(Next::HandOff) => {
+                        if let Some(p) = super::menus::hand_off_button(ui, viewer, hand_key, !busy) {
+                            pick = Some(p);
+                        }
+                    }
+                    None => {
+                        if let Some((copy, to)) = action {
+                            if w::primary(ui, copy, !busy).clicked() {
+                                go = Some(to);
+                            }
+                        }
+                    }
                 }
             }
             if busy {
                 ui.add(egui::Spinner::new().size(text::BODY));
             }
         });
+        if approve_plan {
+            agent_action(net, task_id, session::Ask::ApprovePlan, local);
+        }
         if confirm {
             local.confirmed = local.dismissing.take();
         } else if keep {
@@ -1067,7 +1118,6 @@ fn description(ui: &mut egui::Ui, task: &Value) {
     ui.add_space(space::MD);
     let body = str_of(task, "body").unwrap_or("").trim();
     if body.is_empty() {
-        w::caption(ui, "No description");
         return;
     }
     ui.scope(|ui| {
@@ -1207,6 +1257,8 @@ enum Ask {
     Details(Value),
     NewLabel(Value),
     AddLink,
+    AddFile,
+    Logs,
 }
 
 /// What the rail needs to know about the viewer and the page.
@@ -1388,9 +1440,9 @@ fn rail(
         }
     }
 
-    if task.get("delegate").is_some_and(Value::is_object) {
-        if r.private {
-            session::session_property(ui, task);
+    if let Some(d) = task.get("delegate").filter(|d| d.is_object()) {
+        if session::session_property(ui, task, d, r.private) {
+            ask = Some(Ask::Logs);
         }
     }
 
@@ -1528,10 +1580,10 @@ fn rail(
     });
 
     if r.no_resources && r.can_write {
-        shell::property(ui, "Resources", |ui| {
-            if w::link(ui, "+ Add link").on_hover_text("Or drop files on the page").clicked() {
-                ask = Some(Ask::AddLink);
-            }
+        shell::property(ui, "Resources", |ui| match add_menu(ui) {
+            Some(Add::Link) => ask = Some(Ask::AddLink),
+            Some(Add::File) => ask = Some(Ask::AddFile),
+            None => {}
         });
     }
 
@@ -1989,30 +2041,16 @@ fn resources(
         return;
     }
 
-    let mut add = false;
-    let mut pick = false;
+    let mut added = None;
     shell::section_count_with(ui, "Resources", links.len() + files.len(), |ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
         if can_write {
-            if w::ghost(ui, "Upload file").on_hover_text("Screenshots, PDFs or .md files \u{2014} or drop them on the page").clicked() {
-                pick = true;
-            }
-            if w::ghost(ui, "+ Add link").clicked() {
-                add = true;
-            }
+            added = add_menu(ui);
         }
     });
-    if add {
-        local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link]));
-    }
-    if pick {
-        if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Attach files")
-            .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
-            .pick_files()
-        {
-            local.intake.spawn(ui.ctx(), move |ctx| upload_bodies(ctx, &paths));
-        }
+    match added {
+        Some(Add::Link) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
+        Some(Add::File) => pick_files(ui.ctx(), local),
+        None => {}
     }
     prompt_panel(ui, net, task_id, local);
 
@@ -2040,15 +2078,9 @@ fn resources(
         return;
     }
     if links.is_empty() && files.is_empty() && going_up.is_empty() && unseen == 0 {
-        let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        w::caption(
-            ui,
-            if dragging {
-                "Drop to attach."
-            } else {
-                "Nothing yet \u{2014} link the PR, Figma or doc, or drop screenshots and .md files here for the agent."
-            },
-        );
+        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+            w::caption(ui, "Drop to attach.");
+        }
         return;
     }
 
@@ -2064,32 +2096,20 @@ fn resources(
         let (images, docs): (Vec<&Value>, Vec<&Value>) =
             files.iter().partition(|f| str_of(f, "mime").is_some_and(|m| m.starts_with("image/")));
         let may_remove = |f: &Value| can_write && (admin || str_of(f, "addedById") == Some(me));
-        if !images.is_empty() || !going_up.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::SM);
-                for f in &images {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        super::triage::thumbnail(ui, net, f);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = space::XS;
-                            faint(ui, &file_caption(f));
-                            if may_remove(f) && w::link(ui, "Remove").clicked() {
-                                drop_file = str_of(f, "id").map(str::to_owned);
-                            }
-                        });
-                    });
-                }
-                for (name, tex) in &going_up {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        ui.multiply_opacity(0.55);
-                        preview(ui, tex, super::triage::THUMB, name);
-                        faint(ui, "Uploading\u{2026}");
-                    });
-                }
+        for f in &images {
+            if let Some(id) = image_tile(ui, net, f, may_remove(f)) {
+                drop_file = Some(id);
+            }
+            ui.add_space(space::XS);
+        }
+        for (name, tex) in &going_up {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.55);
+                file_tile(ui, name, "Uploading\u{2026}", format!("Uploading {name}"), false, false, |ui, well| {
+                    paint_texture(ui, tex, well);
+                });
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::XS);
         }
         for f in &docs {
             if let Some(id) = doc_tile(ui, net, f, may_remove(f)) {
@@ -2114,6 +2134,37 @@ fn resources(
         net.invalidate(REMOVE_KEY);
         net.send(REMOVE_KEY, reqwest::Method::DELETE, &format!("/api/user/files/{id}"), Value::Null);
         local.removing = true;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Add {
+    Link,
+    File,
+}
+
+fn add_menu(ui: &mut egui::Ui) -> Option<Add> {
+    let response = w::icon_button(ui, egui_phosphor::regular::PLUS, "Add", w::Emphasis::Ghost, true)
+        .on_hover_text("A PR, Figma or doc link, or screenshots, PDFs and .md files \u{2014} files can also be dropped on the page");
+    let mut chosen = None;
+    viz::click_menu(&response, |ui| {
+        if viz::menu_item(ui, "Link\u{2026}", false, None) {
+            chosen = Some(Add::Link);
+        }
+        if viz::menu_item(ui, "File\u{2026}", false, None) {
+            chosen = Some(Add::File);
+        }
+    });
+    chosen
+}
+
+fn pick_files(ctx: &egui::Context, local: &mut Local) {
+    if let Some(paths) = rfd::FileDialog::new()
+        .set_title("Attach files")
+        .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
+        .pick_files()
+    {
+        local.intake.spawn(ctx, move |ctx| upload_bodies(ctx, &paths));
     }
 }
 
@@ -2272,38 +2323,60 @@ fn link_tile(ui: &mut egui::Ui, row: &Value, width: f32, can_write: bool, confir
     removed
 }
 
-/// A file that is not an image — a markdown doc, a PDF — as a tile. A doc
-/// opens in the app, read as markdown; anything else opens with the Mac's
-/// own viewer. Returns the id to remove when Remove is clicked.
-fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
-    let id = str_of(f, "id").unwrap_or_default().to_owned();
-    let name = str_of(f, "name").unwrap_or("file");
-    let mime = str_of(f, "mime").unwrap_or_default();
-    let readable = mime.starts_with("text/");
+fn paint_texture(ui: &egui::Ui, tex: &egui::TextureHandle, well: egui::Rect) {
+    let natural = tex.size_vec2();
+    let shown = natural * (well.width() / natural.x).min(well.height() / natural.y).min(1.0);
+    egui::Image::new((tex.id(), shown))
+        .corner_radius(radius::SM)
+        .paint_at(ui, egui::Rect::from_center_size(well.center(), shown));
+}
+
+fn file_tile(
+    ui: &mut egui::Ui,
+    name: &str,
+    sub: &str,
+    label: String,
+    may_remove: bool,
+    clickable: bool,
+    paint_well: impl FnOnce(&egui::Ui, egui::Rect),
+) -> (egui::Response, bool) {
     let width = ui.available_width().min(PROSE_W + 160.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, TILE_H), egui::Sense::click());
-    let response = motion::operable(ui, response, radius::MD as f32);
-    let hot = response.hovered() || response.has_focus();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, TILE_H),
+        if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let response = if clickable { motion::operable(ui, response, radius::MD as f32) } else { response };
+    let hot = clickable && (response.hovered() || response.has_focus());
     let p = ui.painter().clone();
     p.rect_filled(rect, radius::MD as f32, if hot { colour::SURFACE_HOVER() } else { colour::SURFACE() });
     p.rect_stroke(rect, radius::MD as f32, egui::Stroke::new(1.0, if hot { colour::LINE_STRONG() } else { colour::LINE() }), egui::StrokeKind::Inside);
     let well = egui::Rect::from_center_size(egui::pos2(rect.left() + space::MD + 16.0, rect.center().y), egui::Vec2::splat(32.0));
-    p.rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
-    crate::desktop::design::glyph::evidence(&p, well.center(), 18.0, "doc", colour::TEXT_2());
+    paint_well(ui, well);
 
-    let mut removed = None;
+    let mut removed = false;
     let right_w = if may_remove { REMOVE_W } else { 0.0 };
     if may_remove {
         let slot = egui::Rect::from_min_max(egui::pos2(rect.right() - right_w - space::SM, rect.top()), egui::pos2(rect.right() - space::SM, rect.bottom()));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if remove_x(&mut child).clicked() {
-            removed = Some(id.clone());
-        }
+        removed = remove_x(&mut child).clicked();
     }
     let text_left = well.right() + space::MD;
     let text_w = (rect.right() - right_w - space::MD - text_left).max(0.0);
     let title_g = w::truncated(ui, name, egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT(), text_w);
-    let mut sub = if mime == "text/markdown" { "Markdown".to_owned() } else if mime == "application/pdf" { "PDF".to_owned() } else { "Text".to_owned() };
+    let sub_g = w::truncated(ui, sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
+    let total = title_g.size().y + space::XXS + sub_g.size().y;
+    let top = rect.center().y - total / 2.0;
+    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
+    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, clickable, &label));
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (response, removed)
+}
+
+fn file_sub(f: &Value, kind: &str) -> String {
+    let mut sub = kind.to_owned();
     if let Some(size) = f.get("size").and_then(Value::as_i64) {
         sub += &format!(" \u{00B7} {}", super::triage::file_size(size));
     }
@@ -2311,21 +2384,45 @@ fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, ma
     if !caption.is_empty() {
         sub += &format!(" \u{00B7} {caption}");
     }
-    let sub_g = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
-    let total = title_g.size().y + space::XXS + sub_g.size().y;
-    let top = rect.center().y - total / 2.0;
-    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
-    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Open {name}")));
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    sub
+}
+
+fn image_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("image");
+    super::triage::want(net, &id);
+    let tex = super::triage::texture(ui.ctx(), net, &id);
+    let sub = file_sub(f, "Image");
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open image {name}"), may_remove, true, |ui, well| match &tex {
+        Some(Ok(t)) => paint_texture(ui, t, well),
+        _ => {
+            ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+            crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+        }
+    });
+    if response.clicked() && !removed && !id.is_empty() {
+        super::triage::open_lightbox(ui.ctx(), &id, name);
     }
-    if response.clicked() && removed.is_none() && !id.is_empty() {
+    removed.then_some(id)
+}
+
+fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("file");
+    let mime = str_of(f, "mime").unwrap_or_default();
+    let readable = mime.starts_with("text/");
+    let kind = if mime == "text/markdown" { "Markdown" } else if mime == "application/pdf" { "PDF" } else { "Text" };
+    let sub = file_sub(f, kind);
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open {name}"), may_remove, true, |ui, well| {
+        ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+        crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+    });
+    if response.clicked() && !removed && !id.is_empty() {
         super::triage::want(net, &id);
         let key = if readable { DOC_VIEW } else { "source:opening" };
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(key), (id.clone(), name.to_owned())));
     }
-    removed
+    removed.then_some(id)
 }
 
 const DOC_VIEW: &str = "task:doc-view";
@@ -2594,6 +2691,7 @@ fn activity(
     task: &Value,
     delegate: Option<&Value>,
     private: bool,
+    tell: Option<&str>,
     local: &mut Local,
 ) {
     if local.posting_note && !net.is_loading(NOTE_KEY) {
@@ -2620,37 +2718,59 @@ fn activity(
     let all: &[Value] = all.as_deref().and_then(Value::as_array).map_or(&[], Vec::as_slice);
     shell::section(ui, "Activity");
 
+    let to_agent = tell.is_some() && !local.to_team;
+    let busy = if to_agent { local.agent_busy.is_some() } else { local.posting_note };
     let mut send = false;
     ui.scope(|ui| {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
-        let box_ = w::field_multiline(
-            ui,
-            "",
-            &mut local.note,
-            2,
-            "Leave a note for the team\u{2026} Cmd+Enter to post",
-        );
-        let ready = !local.note.trim().is_empty() && !local.posting_note;
+        let (draft, hint) = if to_agent {
+            (&mut local.session.instruction, format!("Tell {}\u{2026}  Cmd+Enter to send", tell.unwrap_or_default()))
+        } else {
+            (&mut local.note, "Leave a note for the team\u{2026} Cmd+Enter to post".to_owned())
+        };
+        let box_ = w::field_multiline(ui, "", draft, 2, &hint);
+        let empty = draft.trim().is_empty();
+        let ready = !empty && !busy;
         if ready && box_.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
             send = true;
         }
-        if let Some(err) = &local.note_error {
-            ui.add_space(space::XS);
-            w::error(ui, err);
+        if !to_agent {
+            if let Some(err) = &local.note_error {
+                ui.add_space(space::XS);
+                w::error(ui, err);
+            }
         }
-        // Only once something is typed: an empty box with a dead button under
-        // it was half the section's height for nothing.
-        if !local.note.trim().is_empty() || local.posting_note {
-            ui.add_space(space::SM);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let label = if local.posting_note { "Posting\u{2026}" } else { "Post" };
-                if w::primary(ui, label, ready).clicked() {
-                    send = true;
+        ui.add_space(space::SM);
+        ui.horizontal(|ui| {
+            if let Some(agent) = tell {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                w::caption(ui, "To");
+                let names = ["Team", agent];
+                if let Some(i) = c::tabs(ui, &names, usize::from(to_agent)) {
+                    local.to_team = i == 0;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match (to_agent, busy) {
+                    (true, _) => format!("Send to {}", tell.unwrap_or_default()),
+                    (false, true) => "Posting\u{2026}".to_owned(),
+                    (false, false) => "Post".to_owned(),
+                };
+                let response = if to_agent { w::secondary(ui, &label, ready) } else { w::primary(ui, &label, ready) };
+                if to_agent && empty {
+                    response.clone().on_disabled_hover_text("Write the instruction first.");
+                }
+                send |= response.clicked();
+                if to_agent {
+                    face::private_label(ui);
                 }
             });
-        }
+        });
     });
-    if send {
+    if send && to_agent {
+        let text = local.session.instruction.trim().to_owned();
+        agent_action(net, task_id, session::Ask::Instruct(text), local);
+    } else if send {
         local.note_error = None;
         net.invalidate(NOTE_KEY);
         net.post(
