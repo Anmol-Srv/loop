@@ -1122,9 +1122,10 @@ pub struct Plan {
     /// What to change, when the owner sent it back.
     pub changes_note: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub auto_approved: bool,
 }
 
-const PLAN_COLUMNS: &str = "id, summary, plan, decision, decided_at, changes_note, created_at";
+const PLAN_COLUMNS: &str = "id, summary, plan, decision, decided_at, changes_note, created_at, auto_approved";
 
 /// Send a plan for the owner to approve before building. Every call is a new
 /// revision — the newest is current, the rest are its history — and clears
@@ -1137,8 +1138,9 @@ async fn approve_plan(
     plan_id: Uuid,
     auto: bool,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE task_plan SET decision = 'approved', decided_at = now() WHERE id = $1")
+    sqlx::query("UPDATE task_plan SET decision = 'approved', decided_at = now(), auto_approved = $2 WHERE id = $1")
         .bind(plan_id)
+        .bind(auto)
         .execute(&mut **tx)
         .await?;
     sqlx::query("UPDATE task SET plan_approved_at = now() WHERE id = $1")

@@ -16,4 +16,6 @@ ALTER TABLE task
   ADD COLUMN default_answer text,
   ADD COLUMN blocked_from text;
 
-ALTER TABLE task_plan ADD COLUMN risky boolean NOT NULL DEFAULT false;
+ALTER TABLE task_plan
+  ADD COLUMN risky boolean NOT NULL DEFAULT false,
+  ADD COLUMN auto_approved boolean NOT NULL DEFAULT false;
