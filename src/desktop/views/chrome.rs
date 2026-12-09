@@ -122,7 +122,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         viz::menu_above(&button, ACCOUNT_MENU_W, |ui| {
             // Who you are, and the two things worth a click from anywhere:
             // everything else — appearance, folders, members, workspaces —
-            // lives in the Settings window.
+            // lives in Settings.
             account_header(ui, &who);
             viz::menu_rule(ui);
             // Where an admin hands out setup codes, one click from anywhere.
@@ -171,10 +171,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     if open_updates {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Updates);
+        views::settings::open_section(app, views::settings::Section::Updates);
     }
     if manage_workspaces {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Workspaces);
+        views::settings::open_section(app, views::settings::Section::Workspaces);
     }
     if refresh {
         if let Some(n) = app.net.as_mut() {
@@ -204,11 +204,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             app.project = None;
         }
     }
-    // Settings is its own window now: opening it leaves the page as it is.
     if invite {
-        views::settings::open_invite(&mut app.settings);
+        views::settings::open_invite(app);
     } else if open_settings {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Account);
+        views::settings::open_section(app, views::settings::Section::Account);
     }
 
     // Before the content, so its Enter and arrow keys are spent on the
@@ -228,21 +227,21 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     if app.tab == Tab::Inbox && app.task.is_none() {
         views::inbox::ui(app, ui);
+    } else if app.tab == Tab::Settings && app.task.is_none() {
+        views::settings::ui(app, ui);
     } else {
         shell::content(ui, |ui| match (app.task.is_some(), app.tab) {
-            (true, _) | (_, Tab::Inbox) => views::task::ui(app, ui),
+            (true, _) | (_, Tab::Inbox) | (_, Tab::Settings) => views::task::ui(app, ui),
             (_, Tab::Home) => views::home::ui(app, ui),
             (_, Tab::MyTasks) => views::mytasks::ui(app, ui),
             (_, Tab::AllTasks) => views::mytasks::all(app, ui),
             (_, Tab::Projects) => views::board::ui(app, ui),
             (_, Tab::Agents) => views::agents::ui(app, ui),
             (_, Tab::Todo) => views::todo::ui(ui),
-            (_, Tab::Settings) => views::settings::ui(app, ui),
         });
     }
 
     views::new_task::ui(app, ui.ctx());
-    views::settings::window(app, ui.ctx());
     // After every page, so a task's confirm dialog sits over whichever one
     // asked. A task deleted from its own page leaves it.
     let net = app.net.as_mut().expect("chrome runs signed in");

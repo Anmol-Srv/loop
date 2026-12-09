@@ -103,7 +103,7 @@ impl App {
         // the login screen — its account has no password. Stay put and show
         // where to reconnect it instead of a login it cannot pass.
         if w.private && w.token.is_none() {
-            views::settings::open_section(&mut self.settings, views::settings::Section::Workspaces);
+            views::settings::open_section(self, views::settings::Section::Workspaces);
             design::widgets::toast(ctx, format!("{} needs reconnecting \u{2014} see Settings \u{203a} Workspaces.", w.name), true);
             return;
         }

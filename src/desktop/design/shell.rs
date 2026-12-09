@@ -497,12 +497,16 @@ pub const LIST_W: f32 = 380.0;
 const PROPS_KEY: &str = "shell:properties";
 
 pub fn split(ui: &mut Ui, list: impl FnOnce(&mut Ui), detail: impl FnOnce(&mut Ui)) {
+    split_at(ui, None, list, detail);
+}
+
+pub fn split_at(ui: &mut Ui, list_w: Option<f32>, list: impl FnOnce(&mut Ui), detail: impl FnOnce(&mut Ui)) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(colour::CANVAS()))
         .show(ui, |ui| {
             let full = ui.max_rect();
             ROOMY.set(false);
-            let list_w = (full.width() * 0.38).clamp(300.0, LIST_W);
+            let list_w = list_w.unwrap_or_else(|| (full.width() * 0.38).clamp(300.0, LIST_W));
             let left = full.with_max_x(full.left() + list_w);
             let right = full.with_min_x(left.right() + 1.0);
             ui.painter().rect_filled(left, 0.0, colour::CHROME());

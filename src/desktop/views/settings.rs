@@ -1,7 +1,4 @@
-//! Settings: things scoped to you, not to a project. Its own window, with its
-//! own sidebar — opened from the account menu, ⌘,, or "Manage workspaces…".
-//! `ui` also draws the same content into any `Ui`, so `Tab::Settings` (and a
-//! render harness that cannot open a second window) still work.
+//! Settings: things scoped to you, not to a project.
 //!
 //! Account: who you are to the server, and where you're signed in.
 //! Appearance: how Loop looks on this Mac.
@@ -24,7 +21,7 @@ use crate::desktop::design::{
     avatar, cards as c, colour, motion, radius, shell, size, space, text, theme, viz, widgets as w,
 };
 use crate::desktop::net::Net;
-use crate::desktop::App;
+use crate::desktop::{App, Tab};
 
 pub(super) const FOLDERS_KEY: &str = "settings:folders";
 const ACTION_KEY: &str = "settings:folders:action";
@@ -32,18 +29,13 @@ const ACTION_KEY: &str = "settings:folders:action";
 const MEMBERS_KEY: &str = "settings:members";
 const MEMBERS_ACTION_KEY: &str = "settings:members:action";
 
-/// The window's own left sidebar — narrower than the app's, since it lists
-/// five destinations rather than a whole workspace.
 const SIDEBAR_W: f32 = 208.0;
-/// Room for the traffic lights, same idea as `shell::sidebar`'s.
-const TRAFFIC_LIGHTS: f32 = 28.0;
 /// A row is a target you scan, not data you pack tight — taller than a list
 /// row.
 const ROW_MIN_H: f32 = 46.0;
 /// Bigger than a list avatar: this is the page about you.
 const ACCOUNT_AVATAR: f32 = 48.0;
 
-/// Which section of the window is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     Account,
@@ -57,14 +49,6 @@ pub enum Section {
 
 pub struct State {
     section: Section,
-    /// The window is open on its own viewport. `false` on every workspace
-    /// switch, so the next open starts on `Account`... no — it keeps
-    /// whatever section it was on, which is what a settings window should do.
-    window_open: bool,
-    /// Set whenever `open_section`/`open_invite` runs, so `window` can bring
-    /// an already-open window forward instead of leaving a second click
-    /// looking like it did nothing.
-    focus_pending: bool,
     adding: bool,
     name: String,
     path: String,
@@ -85,8 +69,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             section: Section::Account,
-            window_open: false,
-            focus_pending: false,
             adding: false,
             name: String::new(),
             path: String::new(),
@@ -134,20 +116,17 @@ struct Members {
     revoking: Option<String>,
 }
 
-/// Select a section and open the window — the account menu's "Settings…",
-/// ⌘, and "Manage workspaces…".
-pub fn open_section(s: &mut State, section: Section) {
-    s.section = section;
-    s.window_open = true;
-    s.focus_pending = true;
+pub fn open_section(app: &mut App, section: Section) {
+    app.settings.section = section;
+    app.tab = Tab::Settings;
+    app.task = None;
 }
 
 /// Open Settings on Members with the invite form ready — the account menu's
 /// "Invite people". Harmless for a non-admin: the tab never shows for them.
-pub fn open_invite(s: &mut State) {
-    s.section = Section::Members;
-    s.window_open = true;
-    s.focus_pending = true;
+pub fn open_invite(app: &mut App) {
+    open_section(app, Section::Members);
+    let s = &mut app.settings;
     if s.members.result.is_none() && !s.members.adding {
         start_member_add(s);
     }
@@ -179,59 +158,8 @@ pub(super) fn default_name(folders: &[Value]) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-// -------------------------------------------------------------------- window
-
-/// Shown once a frame, from the chrome, while the window is open. A separate
-/// macOS window with its own traffic lights and its own sidebar — cmux's
-/// shape for the same idea.
-pub fn window(app: &mut App, ctx: &egui::Context) {
-    if !app.settings.window_open {
-        return;
-    }
-    let id = egui::ViewportId::from_hash_of("loop-settings");
-    let focus = std::mem::take(&mut app.settings.focus_pending);
-
-    ctx.show_viewport_immediate(
-        id,
-        egui::ViewportBuilder::default()
-            .with_title("Settings")
-            .with_inner_size([860.0, 620.0])
-            .with_min_inner_size([700.0, 480.0])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false),
-        |vui, class| {
-            let vctx = vui.ctx().clone();
-            crate::desktop::menu::deliver(&vctx);
-            if focus {
-                vctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-            }
-            let close = vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
-            if close {
-                app.settings.window_open = false;
-                return;
-            }
-
-            if class == egui::ViewportClass::EmbeddedWindow {
-                // A renderer or test harness that cannot open a second
-                // window: the same content, in a plain egui window instead.
-                egui::Window::new("Settings")
-                    .default_size([860.0, 620.0])
-                    .resizable(true)
-                    .collapsible(false)
-                    .show(&vctx, |ui| self::ui(app, ui));
-            } else {
-                self::ui(app, vui);
-            }
-        },
-    );
-}
-
 // ----------------------------------------------------------------------- ui
 
-/// The sidebar and the pane, drawn into whatever `Ui` is handed in — the
-/// settings window's own viewport, or (for a harness that cannot open one)
-/// `Tab::Settings`'s spot in the main window.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let can_write = app.can_write();
     let is_admin;
@@ -257,28 +185,21 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         me_department = field("department");
     }
 
-    // Members only shows for an admin; a stale selection (a role that
-    // changed under someone, or a window reopened after a workspace switch)
-    // falls back to Account rather than a blank pane.
     let section = if app.settings.section == Section::Members && !is_admin {
         Section::Account
     } else {
         app.settings.section
     };
 
-    shell::page_title(ui, "Settings", "", |_| {});
-    if let Some(picked) = sidebar(ui, section, is_admin) {
-        app.settings.section = picked;
-    }
-
     let me = app.net.as_ref().and_then(|n| n.data("__me")).and_then(|m| m.get("email")).and_then(Value::as_str).unwrap_or("").to_owned();
-    pane(ui, section, |ui| match section {
+    let mut picked = None;
+    shell::split_at(ui, Some(SIDEBAR_W), |ui| picked = sidebar(ui, section, is_admin), |ui| pane(ui, section, |ui| match section {
         Section::Updates => super::updates::section(ui, &me),
         Section::Account => {
             if account_section(ui, &me_name, &me_email, &me_role, &me_department) {
                 app.sign_out();
                 crate::desktop::views::chrome::forget_workspaces(ui.ctx());
-                app.settings.window_open = false;
+                app.tab = Tab::Inbox;
             }
         }
         Section::Appearance => appearance_section(ui),
@@ -307,7 +228,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                 app.switch_workspace(&target, ui.ctx());
             }
         }
-    });
+    }));
+    if let Some(picked) = picked {
+        app.settings.section = picked;
+    }
 }
 
 fn nav_sections(is_admin: bool) -> Vec<(&'static str, &'static str, Section)> {
@@ -325,31 +249,18 @@ fn nav_sections(is_admin: bool) -> Vec<(&'static str, &'static str, Section)> {
     v
 }
 
-/// The window's own sidebar: icon+label rows, a rounded pill on the selected
-/// one — `shell::nav_row`, the same component the app's own sidebar uses.
 fn sidebar(ui: &mut egui::Ui, section: Section, is_admin: bool) -> Option<Section> {
+    shell::page_title(ui, "Settings", "", |_| {});
     let mut picked = None;
-    let panel = egui::Panel::left("settings-sidebar")
-        .exact_size(SIDEBAR_W)
-        .resizable(false)
-        .frame(
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(space::MD as i8, space::MD as i8)),
-        )
-        .show(ui, |ui| {
-            ui.add_space(TRAFFIC_LIGHTS);
-            for (glyph, label, s) in nav_sections(is_admin) {
-                let mut item = shell::NavItem::new(glyph, label, section == s);
-                if s == Section::Updates && super::updates::available().is_some() {
-                    item = item.badge(1);
-                }
-                if shell::nav_row(ui, &item).clicked() {
-                    picked = Some(s);
-                }
-            }
-        });
-    let r = panel.response.rect;
-    ui.painter().vline(r.right(), r.y_range(), egui::Stroke::new(1.0, colour::LINE_SOFT()));
+    for (glyph, label, s) in nav_sections(is_admin) {
+        let mut item = shell::NavItem::new(glyph, label, section == s);
+        if s == Section::Updates && super::updates::available().is_some() {
+            item = item.badge(1);
+        }
+        if shell::nav_row(ui, &item).clicked() {
+            picked = Some(s);
+        }
+    }
     picked
 }
 
@@ -380,29 +291,18 @@ fn section_subtitle(s: Section) -> &'static str {
 /// The right pane: a title, a subtitle, then whatever the section draws.
 /// Crossfades between sections rather than cutting, unless motion is off.
 fn pane(ui: &mut egui::Ui, section: Section, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CentralPanel::default()
-        .frame(
-            egui::Frame::new()
-                .fill(colour::CANVAS())
-                .inner_margin(egui::Margin::symmetric(space::XXL as i8, space::XL as i8)),
-        )
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("settings:pane").show(ui, |ui| {
-                let alpha = pane_fade(ui, section);
-                ui.multiply_opacity(alpha);
-                ui.label(
-                    RichText::new(section_title(section))
-                        .size(text::TITLE)
-                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                        .color(colour::TEXT()),
-                );
-                ui.add_space(space::XXS);
-                ui.label(RichText::new(section_subtitle(section)).size(text::SMALL).color(colour::TEXT_MUTED()));
-                ui.add_space(space::LG);
-                body(ui);
-                ui.add_space(space::XL);
-            });
-        });
+    let alpha = pane_fade(ui, section);
+    ui.multiply_opacity(alpha);
+    ui.label(
+        RichText::new(section_title(section))
+            .size(text::TITLE)
+            .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+            .color(colour::TEXT()),
+    );
+    ui.add_space(space::XXS);
+    ui.label(RichText::new(section_subtitle(section)).size(text::SMALL).color(colour::TEXT_MUTED()));
+    ui.add_space(space::LG);
+    body(ui);
 }
 
 /// 0→1 since the pane last changed section — a crossfade rather than a cut,
