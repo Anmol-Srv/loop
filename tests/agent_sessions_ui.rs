@@ -850,3 +850,14 @@ fn a_long_now_line_stays_inside_the_column() {
     let send = p.harness.get_all_by_label_contains("Send to").next().unwrap().rect();
     assert!(send.right() <= edge + 0.5, "what follows it keeps the column too: {} vs {edge}", send.right());
 }
+
+#[test]
+fn a_plan_waiting_on_you_shows_once() {
+    let summary = "Read the bucket from Jev, then cache it per lead.";
+    let mut f = task_fixtures("plan_review", true);
+    f.push(("task:plans", json!([{"id": "p1", "createdAt": ago(60), "summary": summary, "plan": "Step one.", "decision": null}])));
+    let app = RefCell::new(None);
+    let mut p = task_page(&app, &f);
+    assert!(p.has("Approve plan"), "the plan is pinned under the header");
+    assert_eq!(p.harness.query_all_by_label(summary).count(), 1, "and Activity points at it instead of repeating it");
+}

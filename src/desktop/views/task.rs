@@ -36,7 +36,7 @@ use super::agent_session::{self as session, Session};
 use super::agents::AGENTS_KEY;
 use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
-use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PROSE_W};
+use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROSE_W};
 use crate::desktop::design::agent::{self as face, Presence};
 use crate::desktop::design::{
     avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
@@ -1280,21 +1280,20 @@ fn rail(
 
     let priority = task.get("priority").and_then(Value::as_i64);
     shell::property(ui, "Priority", |ui| {
+        let word = |p: i64| PRIORITIES.iter().find(|(v, _)| *v == p.to_string()).map_or_else(|| format!("P{p}"), |(_, l)| (*l).to_owned());
         if !r.can_write || r.busy {
             match priority {
                 Some(p) => {
-                    c::priority(ui, p);
+                    value(ui, &word(p));
                 }
                 None => faint(ui, "\u{2014}"),
             }
             return;
         }
-        let options: Vec<(String, String)> = (0..=4)
-            .filter(|p| Some(*p) != priority)
-            .map(|p| (p.to_string(), format!("P{p}")))
-            .collect();
+        let options: Vec<(String, String)> =
+            (0..=4).filter(|p| Some(*p) != priority).map(|p| (p.to_string(), word(p))).collect();
         let mut slot: Option<String> = None;
-        let current = priority.map_or_else(|| "No priority".to_owned(), |p| format!("P{p}"));
+        let current = priority.map_or_else(|| "No priority".to_owned(), word);
         viz::value_select(ui, &current, &options, &mut slot);
         if let Some(p) = slot.and_then(|s| s.parse::<i64>().ok()) {
             ask = Some(Ask::Details(json!({ "priority": p })));

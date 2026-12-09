@@ -518,15 +518,16 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
             Item::Plan(p) => {
                 let at = str_of(p, "createdAt");
                 mark_day(ui, at, &mut day, &mut drawn, &mut prev_minor);
-                ui.add_space(timeline_gap(drawn, prev_minor, false));
+                let pinned = f.plans.first().is_some_and(|c| std::ptr::eq(c, *p)) && str_of(p, "decision").is_none();
+                ui.add_space(timeline_gap(drawn, prev_minor, pinned));
+                if pinned {
+                    minor_line(ui, Node::Agent(agent_seed), short, "sent the plan above for review", at);
+                    prev_minor = true;
+                    drawn = true;
+                    continue;
+                }
                 let id = str_of(p, "id").unwrap_or_default();
                 entry(ui, Node::Agent(agent_seed), short, "sent a plan", at, true, |ui| {
-                    let (label, tone) = match str_of(p, "decision") {
-                        Some("approved") => ("Approved", c::Tone::Ok),
-                        Some(_) => ("Changes requested", c::Tone::Running),
-                        None => ("Waiting for review", c::Tone::Ask),
-                    };
-                    c::chip(ui, label, tone, true);
                     super::mrkdwn::show(ui, str_of(p, "summary").unwrap_or_default(), colour::TEXT());
                     let open_id = egui::Id::new(("feed:plan", f.task_id, id));
                     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
@@ -587,6 +588,15 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
                             "submission" => Node::Mark(Mark::Submitted),
                             _ => node,
                         };
+                        let waiting = f.delegate.and_then(|d| str_of(d, "state")) == Some("needs_input");
+                        let last_question = notes.iter().rev().find(|m| str_of(m, "kind") == Some("question"));
+                        if kind == "question" && waiting && last_question.is_some_and(|m| std::ptr::eq(*m, *n)) {
+                            ui.add_space(timeline_gap(drawn, prev_minor, true));
+                            minor_line(ui, node, author, "asked the question above", at);
+                            prev_minor = true;
+                            drawn = true;
+                            continue;
+                        }
                         ui.add_space(timeline_gap(drawn, prev_minor, false));
                         let body_id = egui::Id::new(("feed:body", f.task_id, str_of(n, "id").unwrap_or_default(), i));
                         substantive(ui, node, author, label, at, private_kind(kind), body_id, body, |_| {});

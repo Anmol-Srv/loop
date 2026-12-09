@@ -273,7 +273,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     shell::page_title(ui, "Projects", "", |ui| {
         // The form is the button's own state: while it is open the button
         // would only re-open what is already open.
-        if app.board.creating.is_none() && w::primary(ui, "Create project", can_write).clicked() {
+        if app.board.creating.is_none() && w::icon_button(ui, egui_phosphor::regular::PLUS, "Create project", w::Emphasis::Primary, can_write).clicked() {
             start_create = true;
         }
     });

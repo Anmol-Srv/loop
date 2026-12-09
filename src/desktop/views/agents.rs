@@ -412,7 +412,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, local: &mut Local) {
         "Agents",
         "Programs on your own machine that take the tasks you hand them.",
         |ui| {
-            if !live.is_empty() && w::primary(ui, "Connect an agent", true).clicked() {
+            if !live.is_empty() && w::icon_button(ui, egui_phosphor::regular::PLUS, "Connect an agent", w::Emphasis::Primary, true).clicked() {
                 connect = true;
             }
             if !live.is_empty() {
@@ -563,7 +563,7 @@ fn empty_state(ui: &mut egui::Ui, seed: &str) -> bool {
                 .color(colour::TEXT_MUTED()),
             );
             ui.add_space(space::LG);
-            clicked = w::primary(ui, "Connect an agent", true).clicked();
+            clicked = w::icon_button(ui, egui_phosphor::regular::PLUS, "Connect an agent", w::Emphasis::Primary, true).clicked();
         });
         ui.add_space(space::XL);
     });

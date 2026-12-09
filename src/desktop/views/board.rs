@@ -405,7 +405,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 headline(ui, head, page, can_write, patching, requests, &mut ask);
                 if !form_open {
                     shell::toolbar_trailing(ui, |ui| {
-                        let r = w::primary(ui, "Add task", can_write);
+                        let r = w::icon_button(ui, egui_phosphor::regular::PLUS, "Add task", w::Emphasis::Primary, can_write);
                         if !can_write {
                             r.on_disabled_hover_text("Needs write access.");
                         } else if r.clicked() {

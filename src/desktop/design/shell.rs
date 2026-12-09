@@ -956,7 +956,7 @@ pub fn with_rail(
 ) {
     if PANE.get() {
         content(ui, Part::Header);
-        properties(ui, false, rail);
+        properties(ui, rail);
         content(ui, Part::Body);
         return;
     }
@@ -982,15 +982,15 @@ pub fn with_rail(
         }
         None => {
             content(ui, Part::Header);
-            properties(ui, true, rail);
+            properties(ui, rail);
             content(ui, Part::Body);
         }
     }
 }
 
-fn properties(ui: &mut Ui, open_by_default: bool, rail: impl FnOnce(&mut Ui)) {
-    let key = egui::Id::new((PROPS_KEY, open_by_default));
-    let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(open_by_default);
+fn properties(ui: &mut Ui, rail: impl FnOnce(&mut Ui)) {
+    let key = egui::Id::new(PROPS_KEY);
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     ui.add_space(space::LG);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), egui::Sense::click());
     response.widget_info(|| {

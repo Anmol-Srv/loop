@@ -555,7 +555,7 @@ pub fn select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, any, options, slot, false)
+    select_styled(ui, any, options, slot, false, false)
 }
 
 /// A `select` whose resting label is the thing's current value, not a
@@ -571,7 +571,16 @@ pub fn value_select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, current, options, slot, true)
+    select_styled(ui, current, options, slot, true, true)
+}
+
+pub fn setting_select(
+    ui: &mut Ui,
+    current: &str,
+    options: &[(String, String)],
+    slot: &mut Option<String>,
+) -> Response {
+    select_styled(ui, current, options, slot, true, false)
 }
 
 fn select_styled(
@@ -580,6 +589,7 @@ fn select_styled(
     options: &[(String, String)],
     slot: &mut Option<String>,
     resting_is_value: bool,
+    quiet: bool,
 ) -> Response {
     let shown = slot
         .as_deref()
@@ -587,7 +597,7 @@ fn select_styled(
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| any.to_owned());
 
-    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, resting_is_value);
+    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet);
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())

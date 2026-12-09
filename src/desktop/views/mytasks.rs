@@ -422,7 +422,7 @@ fn filter_bar(
         }
         // Not a filter, so it reads as a setting rather than a narrowing:
         // the resting label is the current grouping, status included.
-        viz::value_select(ui, "Group: Status", &groupings, &mut view.group);
+        viz::setting_select(ui, "Group: Status", &groupings, &mut view.group);
 
         if *state != State::default() && viz::clear(ui).clicked() {
             *state = State::default();

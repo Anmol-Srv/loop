@@ -559,7 +559,7 @@ fn account_section(
             if department.is_empty() {
                 w::muted(ui, "None");
             } else {
-                c::discipline(ui, department);
+                ui.label(RichText::new(c::sentence(department)).size(text::BODY).color(colour::TEXT_2()));
             }
         });
         row(ui, "Server", "", true, |ui| {

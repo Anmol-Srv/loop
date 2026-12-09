@@ -1055,7 +1055,7 @@ pub fn toasts(ctx: &egui::Context) {
                                     }
                                 }
                                 if let Some(token) = &p.undo {
-                                    if link(ui, "Undo").clicked() {
+                                    if icon_button(ui, egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Undo", Emphasis::Link, true).clicked() {
                                         undo = Some(token.clone());
                                         close = Some(*id);
                                     }
