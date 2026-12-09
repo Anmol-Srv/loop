@@ -613,10 +613,58 @@ fn dismiss_from_the_task_page_asks_in_place_first() {
     let f = task_page_fixtures(BUG, true);
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Inbox, Some(BUG), (820.0, 1400.0), false);
+    let dismiss = |p: &Page<'_>| p.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Dismiss").rect();
+    let trigger = dismiss(&p);
     p.button("Dismiss");
     p.steps(6);
     assert!(reason_field(&p) && p.has("Keep"), "one click asks for the reason");
     assert!(!p.has("Dismissed."), "and dismisses nothing yet");
+    assert!(dismiss(&p).contains(trigger.center()), "the confirm sits under the pointer that asked for it");
+}
+
+#[test]
+fn leaving_a_half_asked_dismiss_keeps_the_inbox_keys_working() {
+    let f = inbox_fixtures(true);
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, None, (820.0, 1400.0), false);
+    row_node(&p, BUG_TITLE).click();
+    p.steps(4);
+    p.button("Dismiss");
+    p.steps(4);
+    assert!(p.has("Keep"));
+    p.button("Inbox");
+    p.steps(4);
+    assert_eq!(p.open().1, None, "back on the list");
+    p.harness.key_press(egui::Key::Enter);
+    p.steps(3);
+    assert_eq!(p.open().1.as_deref(), Some(BUG), "Enter still opens the selected row");
+}
+
+#[test]
+fn going_back_to_the_inbox_keeps_the_row_you_opened() {
+    let f = inbox_fixtures(true);
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, None, (820.0, 1400.0), false);
+    row_node(&p, DM_TITLE).click();
+    p.steps(4);
+    assert_eq!(p.open().1.as_deref(), Some(DM));
+    p.button("Inbox");
+    p.steps(4);
+    p.harness.key_press(egui::Key::Enter);
+    p.steps(3);
+    assert_eq!(p.open().1.as_deref(), Some(DM), "J and K pick up from the row you came back from");
+}
+
+#[test]
+fn a_narrow_inbox_still_settles_and_snoozes_the_selected_row() {
+    let f = inbox_fixtures(true);
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, None, (820.0, 1400.0), false);
+    assert!(p.has("Settle") && p.has("Snooze"), "the list bar acts on the selected row");
+    assert!(!p.has("Pick a day"));
+    p.harness.key_press(egui::Key::S);
+    p.steps(3);
+    assert!(p.has("Pick a day"), "S opens the snooze menu, as the hint says");
 }
 
 #[test]

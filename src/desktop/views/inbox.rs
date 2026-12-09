@@ -304,7 +304,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         .and_then(|id| rows.iter().position(|r| str_at(r, "taskId") == id))
         .or((!rows.is_empty()).then_some(0));
     let selected = at.map(|i| str_at(&rows[i], "taskId").to_owned());
-    let going = super::task::dismissing();
+    let wide = ui.available_width() >= SPLIT_AT;
+    let going = super::task::dismissing().filter(|id| wide && selected.as_deref() == Some(id.as_str()));
 
     let mut act: Option<Act> = None;
     let keys_free = !ctx.egui_wants_keyboard_input()
@@ -341,11 +342,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let mut from_list = None;
     let mut from_bar = None;
     let settled_down = rows.is_empty() && error.is_none() && !(loading && data.is_none());
-    let wide = ui.available_width() >= SPLIT_AT;
     if wide {
         shell::split(
             ui,
-            |ui| from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), counts, &error, loading),
+            |ui| from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), None, counts, &error, loading),
             |ui| {
                 let Some(id) = selected.as_deref() else {
                     if settled_down {
@@ -361,7 +361,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         );
     } else {
         shell::content(ui, |ui| {
-            from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), counts, &error, loading)
+            let bar = at.map(|i| (&rows[i], snooze_key));
+            from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), bar, counts, &error, loading)
                 .map(|a| match a {
                     Act::Select(id) => Act::Open(id),
                     other => other,
@@ -384,8 +385,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let pick = match act {
         Some(Act::Select(id)) => Some(id),
         Some(Act::Open(id)) => {
-            app.task = Some(id);
-            None
+            app.task = Some(id.clone());
+            Some(id)
         }
         Some(Act::Settle(id)) => {
             let n = next(&id);
@@ -425,6 +426,7 @@ fn list_pane(
     rows: &[Value],
     selected: Option<&str>,
     going: Option<&str>,
+    bar: Option<(&Value, bool)>,
     counts: Counts,
     error: &Option<String>,
     loading: bool,
@@ -448,6 +450,10 @@ fn list_pane(
         if n > 0 {
             ui.label(egui::RichText::new(n.to_string()).size(text::SMALL).color(colour::TEXT_FAINT()));
         }
+        if let Some((r, snooze_key)) = bar {
+            ui.add_space(space::SM);
+            bulk = row_actions(ui, view, r, snooze_key);
+        }
         let unread: Vec<String> =
             rows.iter().filter(|r| view == View::Inbox && flag(r, "unread")).map(|r| str_at(r, "taskId").to_owned()).collect();
         if !unread.is_empty() {
@@ -458,22 +464,19 @@ fn list_pane(
             });
         }
     });
-    if bulk.is_some() {
-        return bulk;
-    }
     if let Some(err) = error {
         ui.add_space(space::SM);
         if w::error_retry(ui, &format!("Could not load your {}. {err}", view.title().to_lowercase())) {
             return Some(Act::Retry);
         }
-        return None;
+        return bulk;
     }
     if rows.is_empty() {
         if loading {
             ui.add_space(space::SM);
             w::loading(ui, &format!("Loading your {}", view.title().to_lowercase()));
         }
-        return None;
+        return bulk;
     }
 
     let mut act = None;
@@ -534,7 +537,7 @@ fn list_pane(
             w::caption(ui, "J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens");
         });
     }
-    act
+    bulk.or(act)
 }
 
 fn group_label(ui: &mut egui::Ui, label: &str, first: bool) {
@@ -680,43 +683,49 @@ fn filing(r: &Value) -> String {
 }
 
 fn detail_bar(ui: &mut egui::Ui, view: View, r: &Value, snooze_key: bool) -> Option<Act> {
-    let id = str_at(r, "taskId");
     let mut act = None;
     shell::toolbar(ui, |ui| {
-        if view == View::Settled {
-            if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
-                act = Some(Act::Restore(id.to_owned()));
-            }
-        } else {
-            if !flag(r, "pending")
-                && w::keyed(ui, "Settle", "E", w::Emphasis::Ghost, true)
-                    .on_hover_text("Clear it from your Inbox until something new happens on it")
-                    .clicked()
-            {
-                act = Some(Act::Settle(id.to_owned()));
-            }
-            let snooze = w::keyed(ui, "Snooze", "S", w::Emphasis::Ghost, true);
-            if snooze_key {
-                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&snooze));
-            }
-            viz::click_menu(&snooze, |ui| {
-                if let Some(until) = snooze_items(ui) {
-                    act = Some(Act::Snooze(id.to_owned(), until));
-                }
-            });
-            if view == View::Snoozed {
-                if let Some(until) = stamp(str_at(r, "snoozedUntil")) {
-                    w::caption(ui, &format!("Until {}", when(until)));
-                }
-                if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
-                    act = Some(Act::Restore(id.to_owned()));
-                }
-            }
-        }
+        act = row_actions(ui, view, r, snooze_key);
         if viz::icon_action(ui, icon::ARROW_SQUARE_OUT, "Open the full page (Enter)").clicked() {
-            act = Some(Act::Open(id.to_owned()));
+            act = Some(Act::Open(str_at(r, "taskId").to_owned()));
         }
     });
+    act
+}
+
+fn row_actions(ui: &mut egui::Ui, view: View, r: &Value, snooze_key: bool) -> Option<Act> {
+    let id = str_at(r, "taskId");
+    let mut act = None;
+    if view == View::Settled {
+        if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
+            act = Some(Act::Restore(id.to_owned()));
+        }
+        return act;
+    }
+    if !flag(r, "pending")
+        && w::keyed(ui, "Settle", "E", w::Emphasis::Ghost, true)
+            .on_hover_text("Clear it from your Inbox until something new happens on it")
+            .clicked()
+    {
+        act = Some(Act::Settle(id.to_owned()));
+    }
+    let snooze = w::keyed(ui, "Snooze", "S", w::Emphasis::Ghost, true);
+    if snooze_key {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&snooze));
+    }
+    viz::click_menu(&snooze, |ui| {
+        if let Some(until) = snooze_items(ui) {
+            act = Some(Act::Snooze(id.to_owned(), until));
+        }
+    });
+    if view == View::Snoozed {
+        if let Some(until) = stamp(str_at(r, "snoozedUntil")) {
+            w::caption(ui, &format!("Until {}", when(until)));
+        }
+        if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
+            act = Some(Act::Restore(id.to_owned()));
+        }
+    }
     act
 }
 

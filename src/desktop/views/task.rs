@@ -256,6 +256,7 @@ struct Local {
     /// read again.
     labels: Option<Vec<String>>,
     dismissing: Option<String>,
+    dismiss_at: Option<f32>,
     confirmed: Option<String>,
 }
 
@@ -283,6 +284,7 @@ impl Local {
             deciding: false,
             labels: None,
             dismissing: None,
+            dismiss_at: None,
             confirmed: None,
         }
     }
@@ -841,9 +843,27 @@ fn headline(
         let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
             if let Some(reason) = local.dismissing.as_mut() {
-                confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
-                keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
-                let field = w::inline_field(ui, reason, "Already fixed, not ours, duplicate\u{2026}", REASON_W);
+                let bar = ui.max_rect();
+                let strip = |x: std::ops::RangeInclusive<f32>, layout| {
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_x_y_ranges(x, bar.y_range())).layout(layout)
+                };
+                let mut field_ui = match local.dismiss_at.filter(|x| (bar.left() + REASON_W..bar.right()).contains(x)) {
+                    Some(x) => {
+                        let ltr = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.scope_builder(strip(x..=bar.right(), ltr), |ui| {
+                            confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
+                            keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                        });
+                        let rtl = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.new_child(strip(bar.left()..=x - space::SM, rtl))
+                    }
+                    None => {
+                        confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
+                        keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                        ui.new_child(egui::UiBuilder::new())
+                    }
+                };
+                let field = w::inline_field(&mut field_ui, reason, "Already fixed, not ours, duplicate\u{2026}", REASON_W);
                 if !field.has_focus() && !field.lost_focus() && reason.is_empty() && !keep {
                     field.request_focus();
                 }
@@ -855,6 +875,7 @@ fn headline(
             viz::more(ui, |ui| pick = task_items(ui, task, viewer, false));
             if deciding && pick.is_none() {
                 pick = super::triage::page_actions(ui, task);
+                local.dismiss_at = Some(ui.min_rect().left());
             } else if let Some((copy, next)) = action {
                 if w::primary(ui, copy, !busy).clicked() {
                     go = Some(next);
