@@ -441,7 +441,7 @@ fn its_name_on_a_task_opens_it_and_back_returns_to_the_task() {
     let f = fixtures(true);
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Home, Some(TASK), (1440.0, 1600.0), false, false);
-    assert!(p.has("Agent session"));
+    assert!(p.has_part("seen "));
     p.open("Hermes (Anmol's Mac)");
     {
         let a = app.borrow();

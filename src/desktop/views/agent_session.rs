@@ -48,7 +48,7 @@ const CMUX_FALLBACK: &str = "/Applications/cmux.app/Contents/Resources/bin/cmux"
 /// tail; the cache holds one reply, this holds the run.
 #[derive(Default)]
 pub(super) struct State {
-    logs_open: bool,
+    pub(super) logs_open: bool,
     lines: Vec<(i64, String)>,
     next_seq: i64,
     fired_at: Option<Instant>,
@@ -59,7 +59,8 @@ pub(super) struct State {
     changes: String,
     /// "Request changes" was pressed: the note it needs is open.
     changes_open: bool,
-    instruction: String,
+    pub(super) instruction: String,
+    pub(super) focus_answer: bool,
     /// The missing-folder hint's link was followed: the page opens the project.
     pub(super) open_project: bool,
     /// "Ask for changes" on the plan card was pressed: its note is open.
@@ -137,31 +138,6 @@ pub(super) fn show(ui: &mut egui::Ui, net: &mut Net, s: &Session, st: &mut State
     let mut ask = None;
 
     shell::divider(ui);
-    shell::section_with(ui, "Agent session", |ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
-        let seen = str_of(d, "lastSeenAt").map_or_else(|| "not seen yet".to_owned(), |at| format!("seen {}", ago(at)));
-        let tip = str_of(d, "lastSeenAt").map(exact).unwrap_or_default();
-        ui.label(RichText::new(seen).size(text::SMALL).color(colour::TEXT_FAINT())).on_hover_text(tip);
-        ui.label(RichText::new("\u{00B7}").size(text::SMALL).color(colour::TEXT_FAINT()));
-        let mut who = format!("{owner_first}\u{2019}s agent");
-        if let Some(rt) = str_of(d, "runtime") {
-            who += &format!(" \u{00B7} {}", super::agents::runtime_label(rt));
-        }
-        let label = egui::Label::new(RichText::new(agent).size(text::SMALL).color(colour::TEXT_2()));
-        match str_of(d, "id").filter(|_| s.private) {
-            Some(id) => {
-                let link = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(who);
-                link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, format!("Open {agent}")));
-                if link.clicked() {
-                    super::agents::open(id);
-                }
-            }
-            None => {
-                ui.add(label).on_hover_text(who);
-            }
-        }
-        face::avatar(ui, str_of(d, "id").unwrap_or(agent), face::SM, Presence::of(state, str_of(d, "lastSeenAt")), agent);
-    });
 
     // ---- where it is
     let asks = matches!(state, "needs_input" | "plan_review" | "in_review");
@@ -205,14 +181,6 @@ pub(super) fn show(ui: &mut egui::Ui, net: &mut Net, s: &Session, st: &mut State
 
     if !s.private {
         plan_section(ui, s, st, short, &mut ask);
-    }
-
-    // ---- a private line to the agent
-    if s.mine && held {
-        ui.add_space(space::LG);
-        if let Some(a) = composer(ui, st, short, s.busy) {
-            ask = Some(a);
-        }
     }
 
     // ---- the step log
@@ -634,30 +602,62 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
 
 // ------------------------------------------------------------------- attach
 
-/// The properties pane's "Session" row: the owner's way back into the
-/// agent's Claude Code session on their own Mac — a cmux workspace attached
-/// to it, or the attach command on the clipboard. Owner-only: the session
-/// lives on their machine, not the dashboard's. Nothing until the watcher
-/// has started one.
-pub(super) fn session_property(ui: &mut egui::Ui, task: &Value) {
-    let Some(session) = task.get("agentSession").filter(|v| !v.is_null()) else { return };
-    let Some(session_id) = str_of(session, "sessionId") else { return };
-    let cwd = str_of(session, "cwd").unwrap_or_default();
-    let title = str_of(task, "title").unwrap_or("Untitled");
+pub(super) fn session_property(ui: &mut egui::Ui, task: &Value, delegate: &Value, private: bool) -> bool {
+    let agent = str_of(delegate, "name").unwrap_or("The agent");
+    let owner = str_of(delegate, "ownerName").or_else(|| str_of(task, "assigneeName")).unwrap_or("its owner");
+    let mut logs = false;
     shell::property(ui, "Session", |ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
-        let hint = format!(
-            "Claude session {session_id}\n{}\n\nWhile it\u{2019}s open, the agent waits and won\u{2019}t run in the background.",
-            tildify(cwd)
-        );
-        if w::link(ui, "Open in cmux").on_hover_text(hint).clicked() {
-            open_cmux(ui.ctx(), title, cwd, session_id);
-        }
-        if w::link(ui, "Copy").on_hover_text("Copy the attach command").clicked() {
-            ui.ctx().copy_text(attach_command(cwd, session_id));
-            w::toast(ui.ctx(), "Attach command copied.", false);
-        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(space::SM, space::XXS);
+            let seen = str_of(delegate, "lastSeenAt").map_or_else(|| "not seen yet".to_owned(), |at| format!("seen {}", ago(at)));
+            let tip = str_of(delegate, "lastSeenAt").map(exact).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let state = str_of(delegate, "state").unwrap_or("handed_off");
+                face::avatar(ui, str_of(delegate, "id").unwrap_or(agent), face::SM, Presence::of(state, str_of(delegate, "lastSeenAt")), agent);
+                let mut who = format!("{}\u{2019}s agent", first_name(owner));
+                if let Some(rt) = str_of(delegate, "runtime") {
+                    who += &format!(" \u{00B7} {}", super::agents::runtime_label(rt));
+                }
+                let label = egui::Label::new(RichText::new(agent).size(text::SMALL).color(colour::TEXT_2()));
+                match str_of(delegate, "id").filter(|_| private) {
+                    Some(id) => {
+                        let link = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(who);
+                        link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, format!("Open {agent}")));
+                        if link.clicked() {
+                            super::agents::open(id);
+                        }
+                    }
+                    None => {
+                        ui.add(label).on_hover_text(who);
+                    }
+                }
+                ui.label(RichText::new(seen).size(text::SMALL).color(colour::TEXT_FAINT())).on_hover_text(tip);
+            });
+            if !private {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                logs = w::link(ui, "Logs").on_hover_text("Show or hide the step log").clicked();
+                let Some(session) = task.get("agentSession").filter(|v| !v.is_null()) else { return };
+                let Some(session_id) = str_of(session, "sessionId") else { return };
+                let cwd = str_of(session, "cwd").unwrap_or_default();
+                let title = str_of(task, "title").unwrap_or("Untitled");
+                let hint = format!(
+                    "Claude session {session_id}\n{}\n\nWhile it\u{2019}s open, the agent waits and won\u{2019}t run in the background.",
+                    tildify(cwd)
+                );
+                if w::link(ui, "Open in cmux").on_hover_text(hint).clicked() {
+                    open_cmux(ui.ctx(), title, cwd, session_id);
+                }
+                if w::link(ui, "Copy").on_hover_text("Copy the attach command").clicked() {
+                    ui.ctx().copy_text(attach_command(cwd, session_id));
+                    w::toast(ui.ctx(), "Attach command copied.", false);
+                }
+            });
+        });
     });
+    logs
 }
 
 /// Open the session in cmux, or go to it when it is already open there.
@@ -1105,6 +1105,10 @@ fn submit_key(ui: &egui::Ui, field: &egui::Response) -> bool {
 
 fn answer_box(ui: &mut egui::Ui, st: &mut State, short: &str, busy: bool) -> Option<Ask> {
     let field = w::field_multiline(ui, "", &mut st.answer, 2, &format!("Answer {short}\u{2026}  Cmd+Enter to send"));
+    if std::mem::take(&mut st.focus_answer) {
+        field.request_focus();
+        field.scroll_to_me(Some(egui::Align::Center));
+    }
     let ready = !st.answer.trim().is_empty() && !busy;
     let mut go = ready && submit_key(ui, &field);
     button_row(ui, |ui| {
@@ -1115,28 +1119,6 @@ fn answer_box(ui: &mut egui::Ui, st: &mut State, short: &str, busy: bool) -> Opt
         go |= response.clicked();
     });
     go.then(|| Ask::Answer(st.answer.trim().to_owned()))
-}
-
-/// "Tell Hermes…": a private instruction, heard by the agent at its next step.
-fn composer(ui: &mut egui::Ui, st: &mut State, short: &str, busy: bool) -> Option<Ask> {
-    let mut go = false;
-    ui.scope(|ui| {
-        ui.set_max_width((PROSE_W + NODE + space::MD).min(ui.available_width()));
-        let field = w::field_multiline(ui, "", &mut st.instruction, 2, &format!("Tell {short}\u{2026}  Cmd+Enter to send"));
-        let ready = !st.instruction.trim().is_empty() && !busy;
-        go = ready && submit_key(ui, &field);
-        ui.horizontal(|ui| {
-            face::private_label(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let response = w::secondary(ui, &format!("Send to {short}"), ready);
-                if st.instruction.trim().is_empty() {
-                    response.clone().on_disabled_hover_text("Write the instruction first.");
-                }
-                go |= response.clicked();
-            });
-        });
-    });
-    go.then(|| Ask::Instruct(st.instruction.trim().to_owned()))
 }
 
 // ------------------------------------------------------------------- report
@@ -1320,18 +1302,16 @@ fn host_path(url: &str) -> &str {
 
 // --------------------------------------------------------------------- logs
 
-/// The step log, behind a disclosure. Nothing is fetched until it is opened;
-/// while it is open on a live session it is fetched again every two seconds,
-/// and the well follows the tail.
 fn logs(ui: &mut egui::Ui, net: &mut Net, task_id: &str, live: bool, st: &mut State) {
-    let id = egui::Id::new(("session:logs", task_id));
+    if !st.logs_open {
+        return;
+    }
     ui.horizontal(|ui| {
-        let count = (!st.lines.is_empty()).then_some(st.lines.len());
-        face::disclosure(ui, id, "Logs", count, &mut st.logs_open);
-        if st.logs_open && live {
+        w::muted(ui, "Run log");
+        if live {
             w::pill(ui, "live", colour::INFO());
         }
-        if st.logs_open && !st.lines.is_empty() {
+        if !st.lines.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if w::link(ui, "Copy log").clicked() {
                     let all: Vec<&str> = st.lines.iter().map(|(_, l)| l.as_str()).collect();
@@ -1341,9 +1321,6 @@ fn logs(ui: &mut egui::Ui, net: &mut Net, task_id: &str, live: bool, st: &mut St
             });
         }
     });
-    if !st.logs_open {
-        return;
-    }
 
     // Fold in each reply once: the fetch asks only for lines after the last
     // one held, so every new payload is a tail to append.

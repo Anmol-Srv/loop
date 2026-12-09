@@ -294,6 +294,32 @@ pub(super) fn held(t: &Value) -> bool {
         .is_some_and(|d| !matches!(str_at(d, "state"), "done" | "stopped"))
 }
 
+pub(super) fn can_hand_off(t: &Value, viewer: &Viewer) -> bool {
+    let mine = !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me;
+    mine && !held(t) && !finished(t) && str_at(t, "status") != "triage" && !viewer.agents.is_empty()
+}
+
+pub(super) fn hand_off_button(ui: &mut egui::Ui, viewer: &Viewer, key: bool, enabled: bool) -> Option<Pick> {
+    let response = w::keyed(ui, "Hand off", "H", w::Emphasis::Primary, enabled);
+    match viewer.agents.as_slice() {
+        [(id, name)] => (enabled && (response.clicked() || key)).then(|| Pick::Handoff(id.clone(), name.clone())),
+        many => {
+            if enabled && key {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+            }
+            let mut pick = None;
+            viz::click_menu(&response, |ui| {
+                for (id, name) in many {
+                    if viz::menu_item(ui, name, false, None) {
+                        pick = Some(Pick::Handoff(id.clone(), name.clone()));
+                    }
+                }
+            });
+            pick
+        }
+    }
+}
+
 pub(super) fn finished(t: &Value) -> bool {
     t.get("doneAt").is_some_and(|v| !v.is_null()) || str_at(t, "status") == "dropped"
 }

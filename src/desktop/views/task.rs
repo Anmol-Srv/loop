@@ -38,7 +38,7 @@ use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
 use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROSE_W};
 use crate::desktop::design::{
-    avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
+    agent as face, avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
 };
 use crate::desktop::net::memo;
@@ -228,6 +228,7 @@ struct Local {
     /// An artifact POST is out. Its reply is what releases the PATCH behind it.
     attaching: bool,
     note: String,
+    to_team: bool,
     posting_note: bool,
     /// A failed note POST. Kept apart from `notice`, which belongs to a move.
     note_error: Option<String>,
@@ -271,6 +272,7 @@ impl Local {
             prompt: None,
             attaching: false,
             note: String::new(),
+            to_team: false,
             posting_note: false,
             note_error: None,
             saving: false,
@@ -598,6 +600,10 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
         plans_loaded,
     });
 
+    let tell = delegate
+        .filter(|_| mine && delegated)
+        .map(|d| session::short_name(str_of(d, "name").unwrap_or("The agent")));
+    let next = next_step(&task, mine, private, panel.as_ref().map_or(&[], |s| s.plans), &viewer);
     let mut editing = false;
     shell::with_rail(
         ui,
@@ -605,7 +611,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             shell::Part::Header => {
                 editing = headline(
                     ui, net, task_id, &task, &status, track, &moves, can_act, can_write,
-                    delegated, &viewer, local,
+                    delegated, &viewer, next, local,
                 );
                 if let Some(s) = &panel {
                     if let Some(ask) = session::pinned(ui, s, &mut local.session) {
@@ -629,7 +635,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
                 }
 
                 shell::divider(ui);
-                activity(ui, net, task_id, &task, delegate, private, local);
+                activity(ui, net, task_id, &task, delegate, private, tell, local);
             }
         },
         |ui| {
@@ -670,6 +676,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
             start_move(net, task_id, &status, next, local);
         }
         Some(Ask::NewLabel(body)) => net.post(NEW_LABEL_KEY, "/api/user/labels", body),
+        Some(Ask::Logs) => local.session.logs_open = !local.session.logs_open,
         Some(Ask::AddLink) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
         Some(Ask::Details(mut body)) => {
             if let Some(ids) = body.get("labelIds").and_then(Value::as_array) {
@@ -730,6 +737,24 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pa
 
 // ---------------------------------------------------------------- the top
 
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Answer,
+    ApprovePlan,
+    HandOff,
+}
+
+fn next_step(task: &Value, mine: bool, private: bool, plans: &[Value], viewer: &Viewer) -> Option<Next> {
+    let state = task.get("delegate").filter(|d| d.is_object()).and_then(|d| str_of(d, "state"));
+    let plan_waits = plans.first().is_some_and(|p| p.get("decision").is_none_or(Value::is_null));
+    match state {
+        Some("needs_input") if mine => Some(Next::Answer),
+        Some("plan_review") if private && plan_waits => Some(Next::ApprovePlan),
+        _ if super::menus::can_hand_off(task, viewer) => Some(Next::HandOff),
+        _ => None,
+    }
+}
+
 /// The title and description while Edit is open, with what they were when
 /// editing began, so a save sends only what the person changed.
 #[derive(Clone)]
@@ -763,6 +788,7 @@ fn headline(
     can_write: bool,
     delegated: bool,
     viewer: &Viewer,
+    next: Option<Next>,
     local: &mut Local,
 ) -> bool {
     let busy = local.patching
@@ -851,6 +877,10 @@ fn headline(
             && local.dismissing.is_none()
             && local.removing_task.is_none()
             && ui.ctx().memory(|m| m.top_modal_layer().is_none());
+        let hand_key = next == Some(Next::HandOff)
+            && keys_free
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::H));
+        let mut approve_plan = false;
         let mut keep = false;
         let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
@@ -907,15 +937,35 @@ fn headline(
             if deciding && pick.is_none() {
                 pick = super::triage::page_actions(ui, task);
                 local.dismiss_at = Some(ui.min_rect().left());
-            } else if let Some((copy, next)) = action {
-                if w::primary(ui, copy, !busy).clicked() {
-                    go = Some(next);
+            } else {
+                match next {
+                    Some(Next::Answer) => {
+                        if w::primary(ui, "Answer", !busy).clicked() {
+                            local.session.focus_answer = true;
+                        }
+                    }
+                    Some(Next::ApprovePlan) => approve_plan = w::primary(ui, "Approve plan", !busy).clicked(),
+                    Some(Next::HandOff) => {
+                        if let Some(p) = super::menus::hand_off_button(ui, viewer, hand_key, !busy) {
+                            pick = Some(p);
+                        }
+                    }
+                    None => {
+                        if let Some((copy, to)) = action {
+                            if w::primary(ui, copy, !busy).clicked() {
+                                go = Some(to);
+                            }
+                        }
+                    }
                 }
             }
             if busy {
                 ui.add(egui::Spinner::new().size(text::BODY));
             }
         });
+        if approve_plan {
+            agent_action(net, task_id, session::Ask::ApprovePlan, local);
+        }
         if confirm {
             local.confirmed = local.dismissing.take();
         } else if keep {
@@ -1207,6 +1257,7 @@ enum Ask {
     Details(Value),
     NewLabel(Value),
     AddLink,
+    Logs,
 }
 
 /// What the rail needs to know about the viewer and the page.
@@ -1388,9 +1439,9 @@ fn rail(
         }
     }
 
-    if task.get("delegate").is_some_and(Value::is_object) {
-        if r.private {
-            session::session_property(ui, task);
+    if let Some(d) = task.get("delegate").filter(|d| d.is_object()) {
+        if session::session_property(ui, task, d, r.private) {
+            ask = Some(Ask::Logs);
         }
     }
 
@@ -2594,6 +2645,7 @@ fn activity(
     task: &Value,
     delegate: Option<&Value>,
     private: bool,
+    tell: Option<&str>,
     local: &mut Local,
 ) {
     if local.posting_note && !net.is_loading(NOTE_KEY) {
@@ -2620,37 +2672,59 @@ fn activity(
     let all: &[Value] = all.as_deref().and_then(Value::as_array).map_or(&[], Vec::as_slice);
     shell::section(ui, "Activity");
 
+    let to_agent = tell.is_some() && !local.to_team;
+    let busy = if to_agent { local.agent_busy.is_some() } else { local.posting_note };
     let mut send = false;
     ui.scope(|ui| {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
-        let box_ = w::field_multiline(
-            ui,
-            "",
-            &mut local.note,
-            2,
-            "Leave a note for the team\u{2026} Cmd+Enter to post",
-        );
-        let ready = !local.note.trim().is_empty() && !local.posting_note;
+        let (draft, hint) = if to_agent {
+            (&mut local.session.instruction, format!("Tell {}\u{2026}  Cmd+Enter to send", tell.unwrap_or_default()))
+        } else {
+            (&mut local.note, "Leave a note for the team\u{2026} Cmd+Enter to post".to_owned())
+        };
+        let box_ = w::field_multiline(ui, "", draft, 2, &hint);
+        let empty = draft.trim().is_empty();
+        let ready = !empty && !busy;
         if ready && box_.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
             send = true;
         }
-        if let Some(err) = &local.note_error {
-            ui.add_space(space::XS);
-            w::error(ui, err);
+        if !to_agent {
+            if let Some(err) = &local.note_error {
+                ui.add_space(space::XS);
+                w::error(ui, err);
+            }
         }
-        // Only once something is typed: an empty box with a dead button under
-        // it was half the section's height for nothing.
-        if !local.note.trim().is_empty() || local.posting_note {
-            ui.add_space(space::SM);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let label = if local.posting_note { "Posting\u{2026}" } else { "Post" };
-                if w::primary(ui, label, ready).clicked() {
-                    send = true;
+        ui.add_space(space::SM);
+        ui.horizontal(|ui| {
+            if let Some(agent) = tell {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                w::caption(ui, "To");
+                let names = ["Team", agent];
+                if let Some(i) = c::tabs(ui, &names, usize::from(to_agent)) {
+                    local.to_team = i == 0;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match (to_agent, busy) {
+                    (true, _) => format!("Send to {}", tell.unwrap_or_default()),
+                    (false, true) => "Posting\u{2026}".to_owned(),
+                    (false, false) => "Post".to_owned(),
+                };
+                let response = if to_agent { w::secondary(ui, &label, ready) } else { w::primary(ui, &label, ready) };
+                if to_agent && empty {
+                    response.clone().on_disabled_hover_text("Write the instruction first.");
+                }
+                send |= response.clicked();
+                if to_agent {
+                    face::private_label(ui);
                 }
             });
-        }
+        });
     });
-    if send {
+    if send && to_agent {
+        let text = local.session.instruction.trim().to_owned();
+        agent_action(net, task_id, session::Ask::Instruct(text), local);
+    } else if send {
         local.note_error = None;
         net.invalidate(NOTE_KEY);
         net.post(
