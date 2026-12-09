@@ -6,6 +6,7 @@ pub mod change;
 pub mod run_log;
 pub mod me;
 pub mod agent;
+pub mod autopilot;
 pub mod people;
 pub mod home;
 pub mod label;
