@@ -138,8 +138,6 @@ struct Page {
     notice: Option<String>,
     /// A remove that failed for a reason other than the link being gone.
     resource_error: Option<String>,
-    /// The task table shows the archived tasks instead.
-    archived: bool,
     /// The open add-or-edit repository form.
     repo_form: Option<RepoForm>,
     /// The repository whose Remove is waiting on a yes.
@@ -213,9 +211,10 @@ const KINDS: [(&str, &str, &str); 4] = [
     ("link", "Link", "https://\u{2026}"),
 ];
 
-/// The task table's three slices. Open work is the default: it is what someone
+/// The task table's slices. Open work is the default: it is what someone
 /// opening a project is there to chase.
-const TABS: [&str; 3] = ["Open work", "Finished", "All"];
+const TABS: [&str; 4] = ["Open work", "Finished", "All", "Archived"];
+const ARCHIVED_TAB: usize = 3;
 
 /// The rail's progress bar. Short: it sits beside "2 of 6 done" in a value
 /// column about 140 wide.
@@ -303,11 +302,10 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
 
     net.get_once(&keys.detail, &keys.detail_path);
     net.get_once(&keys.flow, &format!("/api/user/projects/{project_id}/flow"));
-    let tasks_key = if page.archived { keys.archived.clone() } else { keys.tasks.clone() };
+    let archived_tab = page.tab == ARCHIVED_TAB;
+    let tasks_key = if archived_tab { keys.archived.clone() } else { keys.tasks.clone() };
     net.get_once(&keys.tasks, &format!("/api/user/tasks?projectId={project_id}"));
-    if page.archived {
-        net.get_once(&keys.archived, &format!("/api/user/tasks?projectId={project_id}&archived=true"));
-    }
+    net.get_once(&keys.archived, &format!("/api/user/tasks?projectId={project_id}&archived=true"));
     net.get_once(&keys.artifacts, &keys.artifacts_path);
     // The assignee picker wants names and departments. Same key the list
     // screen fills, so arriving from it costs nothing.
@@ -325,9 +323,10 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
         sort_tasks(&mut tasks);
         tasks
     });
-    // The rail's people are the live work, whichever list the table shows.
-    let live_list = if page.archived { array(net.data(&keys.tasks)) } else { Vec::new() };
-    let live: &[Value] = if page.archived { &live_list } else { &tasks };
+    let live_reply = net.shared(&keys.tasks);
+    let live: &[Value] = live_reply.as_deref().and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let archived_reply = net.shared(&keys.archived);
+    let archived_count = archived_reply.as_deref().and_then(Value::as_array).map_or(0, Vec::len);
     let tasks_loading = net.is_loading(&tasks_key);
     let tasks_error = net.error(&tasks_key).map(str::to_string);
     let add_error = net.error(ADD_KEY).map(str::to_string);
@@ -358,7 +357,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     let mut open_task: Option<String> = None;
     let mut task_pick: Option<(Value, Pick)> = None;
     let sel_key = format!("project:{project_id}");
-    let picking = can_write && !page.archived;
+    let picking = can_write && !archived_tab;
     let mut sel = Sel::load(ui.ctx(), &sel_key);
     sel.escape(ui.ctx());
     let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(net));
@@ -469,26 +468,15 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             }
 
             shell::divider(ui);
-            let finished = tasks.iter().filter(|t| is_finished(t)).count();
-            let counts = [tasks.len() - finished, finished, tasks.len()];
-            shell::section_count_with(ui, "Tasks", tasks.len(), |_| {});
-            // The archived toggle sits at the tabs' far end: it swaps the
-            // list the tabs slice rather than being a fourth slice of it.
-            ui.horizontal(|ui| {
-                if !tasks.is_empty() {
-                    let labels: Vec<String> =
-                        TABS.iter().zip(counts).map(|(l, n)| format!("{l} {n}")).collect();
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    if let Some(i) = c::tabs(ui, &refs, page.tab) {
-                        page.tab = i;
-                    }
+            let finished = live.iter().filter(|t| is_finished(t)).count();
+            let counts = [live.len() - finished, finished, live.len(), archived_count];
+            if !live.is_empty() || archived_count > 0 || archived_tab {
+                let labels: Vec<String> = TABS.iter().zip(counts).map(|(l, n)| format!("{l} {n}")).collect();
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                if let Some(i) = c::tabs(ui, &refs, page.tab) {
+                    page.tab = i;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if viz::filter(ui, "Archived", page.archived, false).clicked() {
-                        page.archived = !page.archived;
-                    }
-                });
-            });
+            }
 
             if let Some(draft) = app.board.adding.as_mut() {
                 add_outcome = add_form(ui, draft, &members, posting, add_error.as_deref());
@@ -508,7 +496,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             } else if tasks.is_empty() {
                 if tasks_loading {
                     w::loading(ui, "Loading tasks");
-                } else if page.archived {
+                } else if archived_tab {
                     w::empty(ui, "No archived tasks.", "Tasks archived from this project show here.");
                 } else if !form_open {
                     w::empty(
@@ -538,7 +526,6 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 ui,
                 head,
                 page,
-                live,
                 &all_labels,
                 label_error.as_deref(),
                 (done, total),
@@ -814,7 +801,6 @@ fn rail(
     ui: &mut egui::Ui,
     head: &Value,
     page: &mut Page,
-    tasks: &[Value],
     all_labels: &[Value],
     label_error: Option<&str>,
     (done, total): (i64, i64),
@@ -906,50 +892,6 @@ fn rail(
         });
     });
 
-    // One row per person holding work here, busiest first. A stack of
-    // overlapping faces made the initials collide into one smear; a name and
-    // what they still have open is what the row is for.
-    let mut people: Vec<(&str, &str, usize)> = Vec::new();
-    for t in tasks {
-        let who = str_at(t, "assigneeName");
-        if who.is_empty() {
-            continue;
-        }
-        let open = usize::from(!is_finished(t));
-        match people.iter_mut().find(|(n, _, _)| *n == who) {
-            Some((_, _, n)) => *n += open,
-            None => people.push((who, email_or(t, who), open)),
-        }
-    }
-    people.sort_by(|a, b| b.2.cmp(&a.2));
-    shell::property(ui, "People", |ui| {
-        if people.is_empty() {
-            faint(ui, "Nobody yet");
-            return;
-        }
-        ui.vertical(|ui| {
-            for (who, seed, open) in &people {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(size::CONTROL);
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    avatar::small(ui, seed, size::AVATAR_SM);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let note = if *open == 0 { "all done".to_owned() } else { format!("{open} open") };
-                        faint(ui, &note);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(*who).size(text::SMALL).color(colour::TEXT()),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    });
-                });
-            }
-        });
-    });
-
     if can_write && no_links && page.attach.is_none() {
         shell::property(ui, "Resources", |ui| {
             if w::link(ui, "+ Add link").clicked() {
@@ -962,19 +904,6 @@ fn rail(
             if w::link(ui, "+ Add repository").on_hover_text("Where this project\u{2019}s code lives, so an agent knows where to work").clicked() {
                 page.repo_form = Some(RepoForm::default());
             }
-        });
-    }
-
-    let key = str_at(head, "key");
-    if !key.is_empty() {
-        shell::property(ui, "Key", |ui| {
-            ui.add(egui::Label::new(RichText::new(key).monospace().size(text::CAPTION).color(colour::TEXT_FAINT())).truncate())
-                .on_hover_text(key);
-        });
-    }
-    if let Some((relative, absolute)) = created(str_at(head, "createdAt")) {
-        shell::property(ui, "Created", |ui| {
-            value(ui, &relative).on_hover_text(absolute);
         });
     }
 }
@@ -1463,30 +1392,6 @@ fn sort_tasks(tasks: &mut [Value]) {
 /// glance, and a muted figure is one the eye skips.
 fn value(ui: &mut egui::Ui, s: &str) -> egui::Response {
     ui.label(RichText::new(s).size(text::SMALL).color(colour::TEXT()))
-}
-
-/// "3 days ago", with the absolute date for the hover.
-///
-/// Wordier than `age`, on purpose: a chip repeated down forty rows wants
-/// `3d`, a fact you read once wants the sentence.
-fn created(ts: &str) -> Option<(String, String)> {
-    let then = DateTime::parse_from_rfc3339(ts).ok()?.with_timezone(&Utc);
-    let secs = (Utc::now() - then).num_seconds().max(0);
-    let relative = match secs {
-        s if s < 3600 => "just now".to_owned(),
-        s if s < 86_400 => units(s / 3600, "hour"),
-        s if s < 2_592_000 => units(s / 86_400, "day"),
-        s => units(s / 2_592_000, "month"),
-    };
-    Some((relative, then.format("%-d %B %Y, %H:%M UTC").to_string()))
-}
-
-fn units(n: i64, unit: &str) -> String {
-    if n == 1 {
-        format!("1 {unit} ago")
-    } else {
-        format!("{n} {unit}s ago")
-    }
 }
 
 /// The description, as prose.

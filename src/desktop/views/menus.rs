@@ -105,6 +105,9 @@ pub(super) fn project_items(
     }
     copy(ui, "Copy name", str_at(p, "name"));
     copy(ui, "Copy ID", str_at(p, "id"));
+    if !str_at(p, "key").is_empty() {
+        copy(ui, "Copy key", str_at(p, "key"));
+    }
     viz::menu_rule(ui);
     pick.or(lifecycle(ui, p, can_write, "project", None))
 }
