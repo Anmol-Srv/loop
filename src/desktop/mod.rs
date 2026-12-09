@@ -107,6 +107,7 @@ impl App {
             design::widgets::toast(ctx, format!("{} needs reconnecting \u{2014} see Settings \u{203a} Account.", w.name), true);
             return;
         }
+        let from = creds::active().filter(|a| a.token.is_some() && a.server != w.server);
         if let Err(e) = creds::activate(w) {
             views::chrome::switch_failed(ctx, &e);
             return;
@@ -124,7 +125,10 @@ impl App {
         design::theme::reset_page_state(ctx);
         match &w.token {
             Some(token) => self.connect(token.clone(), ctx),
-            None => self.login.server = w.server.clone(),
+            None => {
+                self.login.server = w.server.clone();
+                self.login.back = from;
+            }
         }
     }
 
@@ -138,7 +142,7 @@ impl App {
         self.board = views::board::State::default();
         let mut login = views::login::State::default();
         login.server.clear();
-        login.adding = true;
+        login.back = creds::active().filter(|w| w.token.is_some());
         self.login = login;
     }
 
