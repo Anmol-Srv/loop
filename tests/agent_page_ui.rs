@@ -105,6 +105,12 @@ fn hermes_overview() -> Value {
         "agent": hermes(true),
         "stats": stats(json!({"tasksHandled": 12, "tasksDone": 9, "inReviewNow": 1, "questionsAsked": 4, "medianAckMinutes": 3.4})),
         "activity": days(|i| (((i * 7) % 5 + (i % 3)) * i64::from(i % 6 != 0), 0, (i % 4) * i64::from(i % 6 != 0))),
+        "outcomes": {"handed": 9, "finished": 7, "approved": 7, "firstTime": 5, "medianAgentSecs": 14400.0, "medianWaitingSecs": 103680.0},
+        "timeline": [
+            {"taskId": TASK, "title": "Rate leads by role bucket", "agentSecs": 9000.0, "youSecs": 300.0, "reviewSecs": 0.0, "open": true},
+            {"taskId": TASK, "title": "Refund webhook retries", "agentSecs": 16000.0, "youSecs": 0.0, "reviewSecs": 86400.0, "open": true},
+            {"taskId": TASK, "title": "Payout CSV export", "agentSecs": 12000.0, "youSecs": 7200.0, "reviewSecs": 5400.0, "open": false},
+        ],
         "recent": [
             recent("progress", 6, "Rate leads by role bucket", "Added roleBucket to the payload; writing tests for the unscored path."),
             recent("instruction", 60, "Rate leads by role bucket", "Keep the v3 bucket names; the rubric doc is out of date."),
@@ -328,12 +334,13 @@ fn a_card_opens_the_page_and_back_returns() {
     assert!(p.has("Files into your Inbox, each task labelled Slack."), "the card says where filings land");
     p.open("Hermes (Anmol's Mac)");
     assert_eq!(views::agents::opened().as_deref(), Some(HERMES));
-    assert!(p.has("Last 30 days"));
-    assert!(p.has("Handed to it: 12") && p.has("Approved: 9") && p.has("First reply: 3m"));
+    assert!(p.has("Last 30 days, per task"));
+    assert!(p.has("Finished of handed over: 7 of 9") && p.has("Approved first time: 5 of 7"));
+    assert!(p.has("With the agent, median: 4h") && p.has("Waiting on you, median: 1.2d"));
     assert!(p.has(NOW), "the now line heads the page");
     assert!(p.has("Only you can see this"));
     assert!(p.has("Skill installed: yes") || p.has("Skill: yes"), "the setup checklist");
-    assert!(p.has_part("Activity, last 30 days"));
+    assert!(p.has_part("Payout CSV export: Agent working 3.3h"), "one row per task, split by whose turn it was");
 
     p.click("All agents");
     assert!(views::agents::opened().is_none());
@@ -346,7 +353,7 @@ fn a_narrow_window_folds_the_rail_and_back_still_works() {
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Agents, None, (820.0, 1400.0), false, false);
     p.open("Hermes (Anmol's Mac)");
-    assert!(p.has("Skill: yes") && p.has("Handed to it: 12"), "facts in a line, figures under them");
+    assert!(p.has("Skill: yes") && p.has("Finished of handed over: 7 of 9"), "facts in a line, figures under them");
     assert!(!p.has("Runtime"), "no rail at this width");
     p.click("All agents");
     assert!(views::agents::opened().is_none());
@@ -385,7 +392,7 @@ fn sections_show_activity_tasks_and_logs() {
     assert_eq!(app.borrow().as_ref().unwrap().task.as_deref(), Some("t3"));
     app.borrow_mut().as_mut().unwrap().task = None;
     p.steps(3);
-    assert!(p.has("Last 30 days"), "closing the task lands on the agent again");
+    assert!(p.has("Last 30 days, per task"), "closing the task lands on the agent again");
     p.click("All agents");
 }
 
@@ -416,7 +423,8 @@ fn empty_sections_teach_what_will_appear() {
     let mut p = agents_page(&app, &f);
     p.open("Codex");
     assert!(p.has("Nothing yet"));
-    assert!(p.has("First reply: \u{2014}"), "no hand-offs, no median");
+    assert!(p.has("With the agent, median: \u{2014}"), "no hand-offs, no median");
+    assert!(p.has_part("Nothing handed to"));
     assert!(p.has_part("No task right now"));
     p.click("Tasks");
     assert!(p.has("No tasks yet"));
@@ -441,7 +449,7 @@ fn its_name_on_a_task_opens_it_and_back_returns_to_the_task() {
         assert!(a.task.is_none());
         assert!(a.tab == Tab::Agents);
     }
-    assert!(p.has("Last 30 days"));
+    assert!(p.has("Last 30 days, per task"));
     p.click("Back");
     let a = app.borrow();
     let a = a.as_ref().unwrap();

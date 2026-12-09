@@ -170,6 +170,8 @@ async fn overview_counts_a_seeded_scenario(pool: PgPool) {
     ok(&pool, "POST", &format!("/api/user/tasks/{done}/answer"), &w.owner, json!({ "body": "INR" })).await;
     ok(&pool, "POST", &format!("/api/agent/tasks/{done}/log"), a, json!({ "lines": ["$ cargo test", "ok"] })).await;
     for t in [done, review] {
+        ok(&pool, "POST", &format!("/api/agent/tasks/{t}/plan"), a, json!({ "summary": "Do it", "plan": "Code, tests" })).await;
+        ok(&pool, "POST", &format!("/api/user/tasks/{t}/plan/approve"), &w.owner, Value::Null).await;
         ok(&pool, "POST", &format!("/api/agent/tasks/{t}/attach"), a, json!({ "kind": "pr", "url": "https://github.com/x/y/pull/1" })).await;
         ok(&pool, "POST", &format!("/api/agent/tasks/{t}/submit"), a, json!({ "target": "completed", "summary": "Done, tests pass" })).await;
     }
@@ -203,6 +205,15 @@ async fn overview_counts_a_seeded_scenario(pool: PgPool) {
     assert_eq!(s["accepted"], 1);
     assert_eq!(s["dismissed"], 1);
     assert_eq!(s["acceptRate"], 0.5);
+
+    let out = &o["outcomes"];
+    assert_eq!(out["handed"], 3, "{out}");
+    assert_eq!(out["approved"], 1);
+    assert_eq!(out["firstTime"], 1);
+    assert!(out["medianAgentSecs"].as_f64().is_some(), "{out}");
+    let rows = o["timeline"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().filter(|r| r["open"] == true).count(), 2, "approved and taken back are not open: {rows:?}");
 
     let days = o["activity"].as_array().unwrap();
     assert_eq!(days.len(), 30);
