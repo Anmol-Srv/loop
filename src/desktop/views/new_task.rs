@@ -200,7 +200,7 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
             if ui.available_width() < LABELS_W {
                 ui.end_row();
             }
-            new_label = label_picker(ui, "Add labels", &all_labels, &mut d.labels);
+            new_label = label_picker(ui, "Add labels", &all_labels, &mut d.labels, false);
         });
         if let Some(err) = &label_error {
             ui.label(egui::RichText::new(format!("Could not make that label: {err}")).size(text::CAPTION).color(colour::DANGER()));

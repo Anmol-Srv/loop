@@ -28,7 +28,6 @@ use super::projects::{
     DEFAULT_PRIORITY, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROJECTS_KEY, PROJECT_STATUSES, PROSE_W,
 };
 use crate::desktop::design::table::{self, Col};
-use crate::desktop::design::tokens::discipline_colour;
 use crate::desktop::design::{
     avatar, cards as c, colour, glyph, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
@@ -859,7 +858,7 @@ fn rail(
         }
         let mut picked = chosen.clone();
         ui.vertical(|ui| {
-            if let Some(body) = label_picker(ui, "Add labels", all_labels, &mut picked) {
+            if let Some(body) = label_picker(ui, "Add labels", all_labels, &mut picked, true) {
                 requests.push(Request::NewLabel(body));
             }
             if let Some(err) = label_error {
@@ -891,7 +890,7 @@ fn rail(
                     let name = str_at(d, "discipline");
                     let font = egui::FontId::proportional(text::SMALL);
                     let mut line = egui::text::LayoutJob::default();
-                    line.append(name, 0.0, egui::TextFormat::simple(font.clone(), discipline_colour(name)));
+                    line.append(name, 0.0, egui::TextFormat::simple(font.clone(), colour::TEXT_2()));
                     line.append(
                         &format!("{} of {}", num_at(d, "done"), num_at(d, "total")),
                         space::XS,
@@ -985,7 +984,7 @@ fn date_row(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = space::XXS;
             let mut value = parse_date(str_at(head, slot.field()));
-            if viz::date_picker(ui, "Not set", &mut value).changed() {
+            if viz::date_picker(ui, "Not set", &mut value, true).changed() {
                 let v = value.map_or(Value::Null, |d| Value::String(d.to_string()));
                 requests.push(Request::Patch(json!({ slot.field(): v })));
             }

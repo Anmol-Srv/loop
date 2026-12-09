@@ -375,6 +375,10 @@ pub fn cta(ui: &mut Ui, icon: &str, label: &str, keys: &str) -> Response {
     button_with(ui, Some(icon), label, keys, Emphasis::Primary, true)
 }
 
+pub fn keyed(ui: &mut Ui, label: &str, keys: &str, emphasis: Emphasis, enabled: bool) -> Response {
+    button_with(ui, None, label, keys, emphasis, enabled)
+}
+
 fn button_with(
     ui: &mut Ui,
     icon: Option<&str>,
@@ -607,6 +611,16 @@ pub fn field(ui: &mut Ui, label: &str, value: &mut String, secret: bool, hint: &
         accessible_field(ui, response, Some(name.id), value, secret)
     })
     .inner
+}
+
+pub fn inline_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    let response = ui.add_sized(
+        [width, size::CONTROL],
+        egui::TextEdit::singleline(value)
+            .hint_text(RichText::new(hint).size(text::BODY).color(colour::TEXT_FAINT()))
+            .margin(egui::Margin::symmetric(pad::INPUT.0 as i8, pad::INPUT.1 as i8)),
+    );
+    accessible_field(ui, response, None, value, false)
 }
 
 /// A labelled input for something with more than one line in it. Fixed at

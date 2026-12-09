@@ -1,4 +1,4 @@
-//! My Tasks: everything assigned to the signed-in person.
+//! My work: everything assigned to the signed-in person.
 //!
 //! Grouped by status by default — what is moving first, then what waits, then
 //! what is done — with project and priority as the other ways to cut it.
@@ -136,7 +136,7 @@ const BOARD_ORDER: [&str; 8] =
 /// them; the card menu's Move to reaches them before that.
 const BOARD_ALWAYS: [&str; 4] = ["open", "in_progress", "completed", "shipped"];
 /// Folded until opened: an ending worth keeping, not worth the room.
-const FOLDED_BY_DEFAULT: &str = "dropped";
+const FOLDED_BY_DEFAULT: [&str; 4] = ["completed", "handoff", "shipped", "dropped"];
 
 /// The status vocabulary, in the order it reads in the menu: both tracks' happy
 /// paths run left to right, then the two states either of them can land in.
@@ -203,7 +203,7 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
         View {
             board,
             group,
-            folded: vec![FOLDED_BY_DEFAULT.to_owned()],
+            folded: FOLDED_BY_DEFAULT.map(str::to_owned).to_vec(),
         }
     });
     let was = (view.board, view.group.clone());
@@ -246,15 +246,15 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
     });
     let (tasks, order, projects, owners) = &*sorted;
     let all: &[Value] = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
-    // Triage is its own group above the list: filed for you, not yet taken.
-    let (triage, rows): (Vec<&Value>, Vec<&Value>) =
-        order.iter().map(|&i| &all[i]).partition(|t| str_at(t, "status") == Some("triage") && !state.archived);
+    // Filings wait in the Inbox until they are taken.
+    let rows: Vec<&Value> =
+        order.iter().map(|&i| &all[i]).filter(|t| str_at(t, "status") != Some("triage") || state.archived).collect();
     let projects: Vec<&str> = projects.iter().map(String::as_str).collect();
 
     let open = rows.iter().filter(|t| !finished(t)).count();
     let in_projects = projects.iter().filter(|p| **p != NO_PROJECT).count();
     let (title, subtitle) = match scope {
-        Scope::Mine => ("My Tasks", format!("{open} open across {}", plural(in_projects, "project"))),
+        Scope::Mine => ("My work", format!("{open} open across {}", plural(in_projects, "project"))),
         Scope::All => (
             "All Tasks",
             format!(
@@ -287,21 +287,12 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
     }
     let mut open_task: Option<String> = None;
     let mut picked: Option<(Value, Pick)> = None;
-    // Triage has a tab of its own; here it is one quiet line that goes there,
-    // so the decisions do not crowd the work already yours.
-    if scope == Scope::Mine && !state.archived && !triage.is_empty() {
-        if super::triage::link_row(ui, triage.len()) {
-            app.tab = crate::desktop::Tab::Triage;
-        }
-        ui.add_space(space::LG);
-    }
 
     // The archived list may be empty; its toggle is still the way back.
-    // With only triage, the line above is the page.
     if rows.is_empty() && !state.archived {
-        if loading && triage.is_empty() {
+        if loading && all.is_empty() {
             w::loading(ui, "Loading your work");
-        } else if triage.is_empty() || scope == Scope::All {
+        } else {
             let (message, detail) = match scope {
                 Scope::Mine => (
                     "Nothing assigned to you.",

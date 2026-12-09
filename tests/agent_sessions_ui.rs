@@ -506,6 +506,8 @@ fn take_back_asks_first() {
     let app = RefCell::new(None);
     let mut p = task_page(&app, &f);
     let ask = "Take \u{201c}Rate leads by role bucket\u{201d} back from Hermes (Anmol's Mac)?";
+    p.button("More actions").click();
+    p.steps(3);
     p.button("Take back").click();
     p.steps(3);
     assert!(p.has(ask));
@@ -514,6 +516,8 @@ fn take_back_asks_first() {
     p.steps(3);
     assert!(!p.has(ask));
 
+    p.button("More actions").click();
+    p.steps(3);
     p.button("Take back").click();
     p.steps(3);
     p.button("Take back").click();
@@ -522,20 +526,20 @@ fn take_back_asks_first() {
 }
 
 #[test]
-fn my_tasks_carries_the_waiting_count() {
+fn the_inbox_carries_the_waiting_count() {
     let mut f = home_fixtures(active());
-    f.retain(|(k, _)| *k != "sidebar:counts");
-    f.push(("sidebar:counts", json!({"myOpen": 4, "activeProjects": 2, "waiting": 2})));
+    f.push(("inbox:inbox", json!({"items": [], "counts": {"inbox": 3, "waiting": 2, "snoozed": 0, "settled": 0}})));
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::Home, None, (1440.0, 900.0), false, false);
-    let nav = p.harness.get_by_label("My Tasks");
+    let nav = p.harness.get_by_label("Inbox");
     assert_eq!(nav.accesskit_node().numeric_value(), Some(2.0));
     drop(p);
 
-    let f = home_fixtures(active());
+    let mut f = home_fixtures(active());
+    f.push(("inbox:inbox", json!({"items": [], "counts": {"inbox": 3, "waiting": 0, "snoozed": 0, "settled": 0}})));
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::Home, None, (1440.0, 900.0), false, false);
-    assert_eq!(p.harness.get_by_label("My Tasks").accesskit_node().numeric_value(), None);
+    assert_eq!(p.harness.get_by_label("Inbox").accesskit_node().numeric_value(), None);
 }
 
 #[test]
@@ -797,7 +801,7 @@ fn the_toolbar_keeps_the_actions_and_takes_the_title_once_it_scrolls_away() {
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Home, Some(TASK), (1440.0, 640.0), false, false);
     let title = "Rate leads by role bucket";
-    let bar = p.button("Home").rect();
+    let bar = p.button("Team").rect();
     let in_bar = |p: &Page<'_>| {
         p.harness.query_all_by_label(title).any(|n| {
             let y = n.rect().center().y;
@@ -806,7 +810,7 @@ fn the_toolbar_keeps_the_actions_and_takes_the_title_once_it_scrolls_away() {
     };
     assert!(!in_bar(&p), "the page's own title is on screen, so the bar does not repeat it");
     let status = p.harness.get_all_by_label_contains("Add labels").next().unwrap().rect();
-    assert!(status.left() > p.button("Take back").rect().right(), "the properties sit in their own pane");
+    assert!(status.left() > p.button("More actions").rect().right(), "the properties sit in their own pane");
 
     let body = p.harness.get_by_label("Send answer").rect().center();
     p.harness.event(egui::Event::PointerMoved(body));
@@ -820,8 +824,8 @@ fn the_toolbar_keeps_the_actions_and_takes_the_title_once_it_scrolls_away() {
         p.steps(2);
     }
     p.steps(20);
-    let take_back = p.button("Take back").rect();
-    assert!(take_back.center().y > bar.top() && take_back.center().y < bar.bottom(), "the actions stay put");
+    let more = p.button("More actions").rect();
+    assert!(more.center().y > bar.top() && more.center().y < bar.bottom(), "the actions stay put");
     assert!(in_bar(&p), "scrolled past it, the bar names the task");
 }
 

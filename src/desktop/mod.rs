@@ -15,10 +15,9 @@ use net::Net;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Tab {
+    Inbox,
     Home,
     MyTasks,
-    AllTasks,
-    Triage,
     Projects,
     Agents,
     Todo,
@@ -51,7 +50,7 @@ impl App {
 
         let mut app = Self {
             net: None,
-            tab: Tab::Home,
+            tab: Tab::Inbox,
             project: None,
             task: None,
             scopes: Vec::new(),
@@ -113,7 +112,7 @@ impl App {
         }
         self.net = None;
         self.scopes.clear();
-        self.tab = Tab::Home;
+        self.tab = Tab::Inbox;
         self.project = None;
         self.task = None;
         self.board = views::board::State::default();

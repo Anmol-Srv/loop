@@ -255,6 +255,8 @@ struct Local {
     /// The labels just picked, shown until the save lands and the task is
     /// read again.
     labels: Option<Vec<String>>,
+    dismissing: Option<String>,
+    confirmed: Option<String>,
 }
 
 impl Local {
@@ -280,6 +282,8 @@ impl Local {
             archiving: false,
             deciding: false,
             labels: None,
+            dismissing: None,
+            confirmed: None,
         }
     }
 }
@@ -356,7 +360,15 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let Some(task_id) = app.task.clone() else {
         return;
     };
+    show(app, ui, &task_id, false);
+}
 
+pub fn pane(app: &mut App, ui: &mut egui::Ui, task_id: &str) {
+    show(app, ui, task_id, true);
+}
+
+fn show(app: &mut App, ui: &mut egui::Ui, task_id: &str, pane: bool) {
+    let task_id = task_id.to_owned();
     LOCAL.with(|cell| {
         let mut slot = cell.borrow_mut();
         // Opening a different task: drop the transcript and the per-task caches.
@@ -367,11 +379,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let local = slot.as_mut().expect("just populated");
-        render(app, ui, &task_id, local);
+        render(app, ui, &task_id, local, pane);
     });
 }
 
-fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
+fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pane: bool) {
     // Who is looking. The assignee moves the task; an admin overrides, which is
     // what an admin is for. Read before `net` is borrowed mutably below.
     let me = me_str(app, "personId");
@@ -416,16 +428,15 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             .and_then(|t| str_of(t, "projectName"))
             .unwrap_or("Project")
             .to_owned(),
-        Tab::Home => "Home".to_owned(),
-        Tab::MyTasks => "My Tasks".to_owned(),
-        Tab::AllTasks => "All Tasks".to_owned(),
-        Tab::Triage => "Triage".to_owned(),
+        Tab::Inbox => "Inbox".to_owned(),
+        Tab::Home => "Team".to_owned(),
+        Tab::MyTasks => "My work".to_owned(),
         Tab::Projects => "Projects".to_owned(),
         Tab::Agents => "Agents".to_owned(),
         Tab::Todo => "To-do".to_owned(),
         Tab::Settings => "Back".to_owned(),
     };
-    if shell::crumbs(ui, &back, &title) {
+    if !pane && shell::crumbs(ui, &back, &title) {
         app.task = None;
         return;
     }
@@ -494,12 +505,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
                 .unwrap_or_default()
         },
     );
-    let handoff = Handoff {
-        mine,
-        delegated: super::menus::held(&task),
-        finished: super::menus::finished(&task),
-        agents: &agents,
-    };
+    let delegated = super::menus::held(&task);
     // Who may move it between projects: `canArchive` is the same rule.
     let can_move = can_write
         && task
@@ -591,7 +597,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             shell::Part::Header => {
                 editing = headline(
                     ui, net, task_id, &task, &status, track, &moves, can_act, can_write,
-                    &handoff, &viewer, local,
+                    delegated, &viewer, local,
                 );
                 if let Some(s) = &panel {
                     if let Some(ask) = session::pinned(ui, s, &mut local.session) {
@@ -692,8 +698,12 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             }
             save_details(net, task_id, body, false, local);
         }
+        Some(Pick::Dismiss) => local.dismissing = Some(String::new()),
         Some(pick) => app.board.tasks.pick(net, &task, pick),
         None => {}
+    }
+    if let Some(reason) = local.confirmed.take() {
+        app.board.tasks.dismiss_now(net, task_id, &reason);
     }
 
     // `net`'s borrow of `app` ends above, so navigation happens last.
@@ -737,7 +747,7 @@ fn headline(
     moves: &[&'static str],
     can_act: bool,
     can_write: bool,
-    handoff: &Handoff,
+    delegated: bool,
     viewer: &Viewer,
     local: &mut Local,
 ) -> bool {
@@ -748,7 +758,7 @@ fn headline(
         || local.archiving;
     let action = primary_move(track, status)
         .filter(|(_, next)| moves.contains(next) && (can_act || anyone_may(next)))
-        .filter(|_| !handoff.delegated);
+        .filter(|_| !delegated);
 
     // The draft lives in egui's temp store under the task id, not in a local:
     // leave for the project and come back, and the half-written words are
@@ -822,43 +832,54 @@ fn headline(
     } else {
         let mut edit = false;
         let mut pick: Option<Pick> = None;
-        let mut copy_handover = false;
+        let deciding = status == "triage" && super::triage::decides(task, viewer) && !local.deciding;
+        let keys_free = !ui.ctx().egui_wants_keyboard_input()
+            && local.dismissing.is_none()
+            && ui.ctx().memory(|m| m.top_modal_layer().is_none());
+        let mut keep = false;
+        let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
-            viz::more(ui, |ui| pick = task_items(ui, task, viewer, false));
-            if status == "triage" && super::triage::decides(task, viewer) && !local.deciding && pick.is_none() {
-                pick = super::triage::page_actions(ui, task);
+            if let Some(reason) = local.dismissing.as_mut() {
+                confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
+                keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                let field = w::inline_field(ui, reason, "Already fixed, not ours, duplicate\u{2026}", REASON_W);
+                if !field.has_focus() && !field.lost_focus() && reason.is_empty() && !keep {
+                    field.request_focus();
+                }
+                let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                confirm |= enter && !busy;
+                keep |= escape;
+                return;
             }
-            if let Some((copy, next)) = action {
+            viz::more(ui, |ui| pick = task_items(ui, task, viewer, false));
+            if deciding && pick.is_none() {
+                pick = super::triage::page_actions(ui, task);
+            } else if let Some((copy, next)) = action {
                 if w::primary(ui, copy, !busy).clicked() {
                     go = Some(next);
                 }
-            }
-            if status != "triage" {
-                if let Some(p) = handoff_control(ui, handoff, busy) {
-                    pick = Some(p);
-                }
-                // The same context, for a Claude session of your own.
-                if handoff.mine
-                    && !handoff.delegated
-                    && w::ghost(ui, "Copy hand-over")
-                        .on_hover_text("Copy the task with all its context, as a hand-off gives an agent, to paste into your own Claude session")
-                        .clicked()
-                {
-                    copy_handover = true;
-                }
-            }
-            if can_write && w::ghost(ui, "Edit").clicked() {
-                edit = true;
             }
             if busy {
                 ui.add(egui::Spinner::new().size(text::BODY));
             }
         });
-        if copy_handover {
-            let key = handover_key(task_id);
-            net.invalidate(&key);
-            net.get(&key, &format!("/api/user/tasks/{task_id}/handover"));
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(HANDOVER_PENDING), key));
+        if confirm {
+            local.confirmed = local.dismissing.take();
+        } else if keep {
+            local.dismissing = None;
+        }
+        if deciding && keys_free && pick.is_none() {
+            let (a, d) = ui.input(|i| {
+                (
+                    i.modifiers.is_none() && i.key_pressed(egui::Key::A),
+                    i.modifiers.is_none() && i.key_pressed(egui::Key::D),
+                )
+            });
+            if a {
+                pick = Some(Pick::Accept(super::triage::suggested(task)));
+            } else if d {
+                pick = Some(Pick::Dismiss);
+            }
         }
         handover_landed(ui.ctx(), net);
 
@@ -891,10 +912,22 @@ fn headline(
                     .sense(egui::Sense::click()),
                 );
                 shell::title_seen(ui, title.rect);
+                if can_write && title.double_clicked() {
+                    pick = Some(Pick::Edit);
+                }
                 viz::context_menu(&title, |ui| pick = task_items(ui, task, viewer, false));
             });
         });
-        local.pick = pick;
+        match pick {
+            Some(Pick::Edit) => edit = true,
+            Some(Pick::CopyHandover) => {
+                let key = handover_key(task_id);
+                net.invalidate(&key);
+                net.get(&key, &format!("/api/user/tasks/{task_id}/handover"));
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(HANDOVER_PENDING), key));
+            }
+            other => local.pick = other,
+        }
 
         if edit {
             let title = str_of(task, "title").unwrap_or_default().to_owned();
@@ -965,6 +998,18 @@ fn headline(
 
 /// The task's own words, at a prose measure. Paragraphs split on a blank line,
 /// because that is how whoever filed it typed them.
+const REASON_W: f32 = 280.0;
+
+pub fn dismissing() -> Option<String> {
+    LOCAL.with(|cell| {
+        cell.try_borrow()
+            .ok()?
+            .as_ref()
+            .filter(|l| l.dismissing.is_some())
+            .map(|l| l.task_id.clone())
+    })
+}
+
 fn description(ui: &mut egui::Ui, task: &Value) {
     ui.add_space(space::MD);
     let body = str_of(task, "body").unwrap_or("").trim();
@@ -1001,16 +1046,6 @@ fn manual_reason(ui: &mut egui::Ui, task: &Value) {
 
 // ------------------------------------------------------------ the delegate
 
-/// What the page knows about handing this task to one of the viewer's agents.
-struct Handoff<'a> {
-    /// The viewer is the assignee: the only person who may hand off or take back.
-    mine: bool,
-    delegated: bool,
-    finished: bool,
-    /// The viewer's agents that can still take work: (id, name).
-    agents: &'a [(String, String)],
-}
-
 const HANDOVER_PENDING: &str = "task:handover:pending";
 
 fn handover_key(task_id: &str) -> String {
@@ -1035,46 +1070,6 @@ fn handover_landed(ctx: &egui::Context, net: &mut crate::desktop::net::Net) {
         }
         Ok(_) => w::toast(ctx, "The hand-over came back empty.", true),
         Err(e) => w::toast(ctx, format!("Couldn\u{2019}t copy the hand-over: {e}"), true),
-    }
-}
-
-/// The hand-off control in the title's actions: "Take back" while an agent
-/// holds the task, otherwise "Hand off to …" — a button for one agent, a
-/// picker for several. Either is the same pick the task's menu makes, so the
-/// hand-off dialog and the take-back confirm are the menu's. Nothing at all
-/// for anyone but the assignee, or for an assignee with no agent to hand to.
-fn handoff_control(ui: &mut egui::Ui, h: &Handoff, busy: bool) -> Option<Pick> {
-    if !h.mine {
-        return None;
-    }
-    if h.delegated {
-        return w::secondary(ui, "Take back", !busy).clicked().then_some(Pick::TakeBack);
-    }
-    match h.agents {
-        [] => None,
-        _ if h.finished => {
-            let label = match h.agents {
-                [(_, name)] => format!("Hand off to {name}"),
-                _ => "Hand off".to_owned(),
-            };
-            w::secondary(ui, &label, false).on_disabled_hover_text(
-                "This task is finished \u{2014} there is nothing left to hand off.",
-            );
-            None
-        }
-        [(id, name)] => w::secondary(ui, &format!("Hand off to {name}"), !busy)
-            .clicked()
-            .then(|| Pick::Handoff(id.clone(), name.clone())),
-        many => {
-            let options: Vec<(String, String)> = many.to_vec();
-            let mut slot: Option<String> = None;
-            ui.add_enabled_ui(!busy, |ui| {
-                viz::select(ui, "Hand off to\u{2026}", &options, &mut slot);
-            });
-            let id = slot?;
-            let name = many.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).unwrap_or_default();
-            Some(Pick::Handoff(id, name))
-        }
     }
 }
 
@@ -1401,7 +1396,7 @@ fn rail(
             // The same chip a department wears in every table, not the
             // monospace tag it used to be here alone.
             Some(d) => {
-                c::chip(ui, d, c::discipline_tone(d), false);
+                c::discipline(ui, d);
             }
             None => faint(ui, "\u{2014}"),
         }
@@ -1524,7 +1519,7 @@ fn rail(
         }
         let mut picked = chosen.clone();
         ui.vertical(|ui| {
-            if let Some(body) = label_picker(ui, "Add labels", r.all_labels, &mut picked) {
+            if let Some(body) = label_picker(ui, "Add labels", r.all_labels, &mut picked, true) {
                 ask = Some(Ask::NewLabel(body));
             }
             if let Some(err) = r.label_error {

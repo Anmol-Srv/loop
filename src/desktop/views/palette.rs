@@ -179,6 +179,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             app.task = None;
         }
         Target::Tab(tab) => {
+            if tab == Tab::Inbox {
+                super::inbox::open(super::inbox::View::Inbox);
+            }
             app.tab = tab;
             app.project = None;
             app.task = None;
@@ -226,10 +229,9 @@ fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_wri
     }
 
     let mut pages = vec![
-        ("Home", Target::Tab(Tab::Home)),
-        ("My Tasks", Target::Tab(Tab::MyTasks)),
-        ("All Tasks", Target::Tab(Tab::AllTasks)),
-        ("Triage", Target::Tab(Tab::Triage)),
+        ("Inbox", Target::Tab(Tab::Inbox)),
+        ("My work", Target::Tab(Tab::MyTasks)),
+        ("Team", Target::Tab(Tab::Home)),
         ("Projects", Target::Tab(Tab::Projects)),
         ("Agents", Target::Tab(Tab::Agents)),
     ];

@@ -29,6 +29,8 @@ pub(super) enum Pick {
     Dismiss,
     /// Into another project (id, name), or out of any (`None`).
     Project(Option<(String, String)>),
+    Edit,
+    CopyHandover,
 }
 
 /// Who is looking, as far as a menu needs to know.
@@ -110,6 +112,16 @@ pub(super) fn task_items(ui: &mut egui::Ui, t: &Value, viewer: &Viewer, row: boo
     if row && viz::menu_item(ui, "Open", false, None) {
         pick = Some(Pick::Open);
     }
+    let mine = !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me;
+    if !row {
+        if viz::menu_item(ui, "Edit", false, (!viewer.can_write).then_some(READ_ONLY)) {
+            pick = Some(Pick::Edit);
+        }
+        if mine && !held(t) && viz::menu_item(ui, "Copy hand-over", false, None) {
+            pick = Some(Pick::CopyHandover);
+        }
+        viz::menu_rule(ui);
+    }
     if str_at(t, "status") == "triage" {
         if let Some(p) = triage_items(ui, t, viewer) {
             pick = Some(p);
@@ -117,7 +129,7 @@ pub(super) fn task_items(ui: &mut egui::Ui, t: &Value, viewer: &Viewer, row: boo
         viz::menu_rule(ui);
     }
     // Only the assignee hands off or takes back — the task page's rule.
-    if !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me {
+    if mine {
         if held(t) {
             if viz::menu_item(ui, "Take back", false, None) {
                 pick = Some(Pick::TakeBack);
@@ -380,7 +392,7 @@ impl Tasks {
         let path = format!("/api/user/tasks/{id}");
         net.invalidate(KEY);
         let done = match pick {
-            Pick::Open => return,
+            Pick::Open | Pick::Edit | Pick::CopyHandover => return,
             Pick::Act(act @ (Act::Archive | Act::Delete)) => {
                 self.ask = Some(Ask {
                     id,
@@ -421,6 +433,7 @@ impl Tasks {
                     None => (json!({}), json!({ "id": id, "status": "open" })),
                 };
                 decided(net, &id, &shown);
+                super::inbox::handled(net, &id);
                 net.post(KEY, &format!("{path}/accept"), body);
                 self.deciding = Some(id);
                 match into {
@@ -469,6 +482,21 @@ impl Tasks {
             }
         };
         self.sent = Some((done, None));
+    }
+
+    pub(super) fn dismiss_now(&mut self, net: &mut Net, id: &str, reason: &str) {
+        let reason = reason.trim();
+        let body = if reason.is_empty() {
+            json!({})
+        } else {
+            json!({ "reason": reason })
+        };
+        net.invalidate(KEY);
+        decided(net, id, &json!({ "id": id, "status": "dropped" }));
+        super::inbox::handled(net, id);
+        net.post(KEY, &format!("/api/user/tasks/{id}/dismiss"), body);
+        self.deciding = Some(id.to_owned());
+        self.sent = Some(("Dismissed.".to_owned(), None));
     }
 
     fn send(&mut self, net: &mut Net, a: Ask) {
@@ -606,17 +634,8 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         });
     });
     if go {
-        let reason = reason.trim();
-        let body = if reason.is_empty() {
-            json!({})
-        } else {
-            json!({ "reason": reason })
-        };
-        net.invalidate(KEY);
-        decided(net, id, &json!({ "id": id, "status": "dropped" }));
-        net.post(KEY, &format!("/api/user/tasks/{id}/dismiss"), body);
-        s.deciding = Some(std::mem::take(id));
-        s.sent = Some(("Dismissed.".to_owned(), None));
+        let (id, reason) = (std::mem::take(id), std::mem::take(reason));
+        s.dismiss_now(net, &id, &reason);
         s.dismiss = None;
     } else if close || modal.should_close() {
         s.dismiss = None;

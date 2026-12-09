@@ -422,7 +422,7 @@ fn rail(ui: &mut egui::Ui, a: &Value, owned: bool) -> Option<CardAsk> {
         ui.add_space(space::MD);
         w::caption(
             ui,
-            "Files what it reads into your Triage, each task labelled Slack.",
+            "Files what it reads into your Inbox, each task labelled Slack.",
         );
     }
     ask
@@ -587,7 +587,7 @@ fn figures(ui: &mut egui::Ui, s: &Value, intake: bool) {
         cells.push((
             n("filed").to_string(),
             "Filed",
-            "Tasks it filed into your Triage.",
+            "Tasks it filed into your Inbox.",
         ));
         if !worker {
             cells.push((

@@ -1,4 +1,4 @@
-//! Home: the dashboard.
+//! Team: the dashboard.
 //!
 //! The previous version was a column of cards — the right unit for three
 //! items and the wrong one for twenty, because you cannot count a column of
@@ -228,7 +228,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     };
     let rows = t.rows();
 
-    shell::page_title(ui, "Home", "", |_| {});
+    shell::page_title(ui, "Team", "", |_| {});
 
     if let Some(err) = &error {
         if w::error_retry(ui, err) {
@@ -243,9 +243,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
 
-    // ---- the overview: six figures, each a filter on the table below
     let mut scroll_to_table = false;
-    if let Some(q) = overview(ui, &d, state.quick) {
+    if let Some(q) = figures(ui, &d, state.quick) {
         state.quick = if state.quick == Some(q) { None } else { Some(q) };
         scroll_to_table = state.quick.is_some();
     }
@@ -407,7 +406,7 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
 
     // Every task in the workspace, newest first. The list should not reshuffle
     // when a filter narrows it.
-    let mut order: Vec<usize> = (0..rows.len()).collect();
+    let mut order: Vec<usize> = (0..rows.len()).filter(|&i| str_at(&rows[i], "status") != Some("triage")).collect();
     order.sort_by(|&a, &b| {
         str_at(&rows[b], "createdAt")
             .unwrap_or_default()
@@ -461,7 +460,7 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
 
     Derived {
         live: live.len(),
-        alerts: attention(&home, &projects, &live, &by_id),
+        alerts: attention(&projects, &live, &by_id),
         completed: completed_figures(&live),
         team: members(&all, rows),
         finished: {
@@ -505,69 +504,19 @@ struct Alert {
 
 /// Everything worth a lead's attention, most severe first, capped.
 ///
-/// First what an agent is waiting on me for — a question to answer, a plan or
-/// work to review — since nothing moves on those tasks until I do. Then six
-/// kinds, in order: a project past its date, a task waiting on another, what
-/// an intake agent filed for me, a project that will miss its date at this
-/// pace, work nobody has touched, and urgent work nobody holds. Past-due
+/// Team trouble only; what waits on me lives in the Inbox. Five kinds, in
+/// order: a project past its date, a task waiting on another, a project that
+/// will miss its date at this pace, work nobody has touched, and urgent work
+/// nobody holds. Past-due
 /// outranks blocked because a date is a promise to someone outside the team;
 /// a blocked task is still internal.
 fn attention(
-    home: &Value,
     projects: &[&Value],
     live: &[&Value],
     by_id: &HashMap<&str, &Value>,
 ) -> Vec<Alert> {
     let today = Local::now().date_naive();
     let mut out = Vec::new();
-
-    // Triage rides in `needsAttention` as `kind: "triage"`, or in a `triage`
-    // array of the same shape: either is read, so the server may pick.
-    let triage = list(home, "triage").into_iter().map(|i| (i, true));
-    for (item, filed) in list(home, "needsAttention").into_iter().map(|i| (i, false)).chain(triage) {
-        let kind = if filed { Some("triage") } else { str_at(item, "kind") };
-        let (signal, tone, verb) = match kind {
-            Some("question") => ("Question", c::Tone::Ask, "asks"),
-            Some("plan") => ("Plan", c::Tone::Ask, "sent a plan"),
-            Some("review") => ("Review", c::Tone::Ask, "submitted"),
-            Some("triage") => ("Triage", c::Tone::Info, "filed"),
-            _ => continue,
-        };
-        let Some(id) = str_at(item, "taskId") else { continue };
-        let agent = str_at(item, "agentName").unwrap_or("Your agent");
-        let body = str_at(item, "body").unwrap_or_default().lines().next().unwrap_or_default();
-        if signal == "Triage" {
-            // The body is the category: "Slack Agent filed a bug".
-            let what = match body {
-                "" => "this",
-                "bug" => "a bug",
-                "feature" => "a feature request",
-                "feedback" => "feedback",
-                "question" => "a question",
-                "chore" => "a chore",
-                _ => "a task",
-            };
-            out.push(Alert {
-                rank: 3,
-                weight: 0,
-                tone,
-                signal,
-                subject: str_at(item, "title").unwrap_or_default().to_owned(),
-                reason: format!("{agent} filed {what} \u{00B7} accept or dismiss"),
-                target: Target::Task(id.to_owned()),
-            });
-            continue;
-        }
-        out.push(Alert {
-            rank: 0,
-            weight: 0,
-            tone,
-            signal,
-            subject: str_at(item, "title").unwrap_or_default().to_owned(),
-            reason: if body.is_empty() { format!("{agent} is waiting on you") } else { format!("{agent} {verb}: {body}") },
-            target: Target::Task(id.to_owned()),
-        });
-    }
 
     for p in projects {
         let status = str_at(p, "status").unwrap_or_default();
@@ -679,7 +628,7 @@ fn attention_list(ui: &mut egui::Ui, alerts: &[Alert], go: &mut Option<Target>) 
     let clicked = table::show(ui, ATTENTION, &ATTENTION_COLS, shown.len(), |row, i| {
         let a = &shown[i];
         row.at(0, |ui| {
-            c::chip(ui, a.signal, a.tone, false);
+            c::chip(ui, a.signal, a.tone, true);
         });
         row.strong(1, &a.subject, colour::TEXT());
         row.muted(2, &a.reason);
@@ -739,103 +688,56 @@ fn members(all: &[Row], rows: &[Value]) -> Vec<Member> {
     by
 }
 
-/// A quiet panel: the surface every section on this page sits on.
-fn panel<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::LG as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
-}
-
-fn panel_title(ui: &mut egui::Ui, title: &str, note: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
-        ui.label(
-            RichText::new(title)
-                .size(text::BODY)
-                .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                .color(colour::TEXT()),
-        );
-        if !note.is_empty() {
-            ui.label(RichText::new(note).size(text::SMALL).color(colour::TEXT_MUTED()));
-        }
-    });
-}
-
-/// The overview: six figures in one band, each a filter. Clicking one shows
-/// just those tasks in the table below (and scrolls to it); clicking it again
-/// clears it. Returns the figure clicked.
-fn overview(ui: &mut egui::Ui, d: &Derived, active: Option<Quick>) -> Option<Quick> {
+fn figures(ui: &mut egui::Ui, d: &Derived, active: Option<Quick>) -> Option<Quick> {
     let count = |q: Quick| d.all.iter().filter(|r| r.bucket != "dropped" && q.matches(r)).count();
     let mut clicked = None;
-    egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::same(space::XS as i8))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let per_row = if width >= 860.0 { Quick::ALL.len() } else { 3 };
-            let cell_w = width / per_row as f32;
-            let cell_h = 84.0;
-            for (row_i, chunk) in Quick::ALL.chunks(per_row).enumerate() {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, cell_h), egui::Sense::hover());
-                for (i, q) in chunk.iter().enumerate() {
-                    let n = count(*q);
-                    let cell = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + i as f32 * cell_w, rect.top()),
-                        egui::vec2(cell_w, cell_h),
-                    );
-                    let id = ui.id().with(("home:quick", row_i, i));
-                    let r = ui.interact(cell.shrink(2.0), id, egui::Sense::click());
-                    let r = crate::desktop::design::motion::operable(ui, r, radius::MD as f32);
-                    let on = active == Some(*q);
-                    let hot = r.hovered() || r.has_focus();
-                    let p = ui.painter();
-                    if on {
-                        p.rect_filled(cell.shrink(2.0), radius::MD as f32, colour::ACCENT_SOFT());
-                    } else if hot {
-                        p.rect_filled(cell.shrink(2.0), radius::MD as f32, colour::SURFACE_HOVER());
-                    }
-                    if i > 0 && !on && active != Some(chunk[i - 1]) {
-                        p.vline(cell.left(), cell.y_range().shrink(space::LG), egui::Stroke::new(1.0, colour::LINE()));
-                    }
-                    // Red for what is stuck, amber for what waits on a ship;
-                    // every other number in white.
-                    let ink = match q {
-                        Quick::Blocked if n > 0 => colour::DANGER(),
-                        _ => colour::TEXT(),
-                    };
-                    let x = cell.left() + space::LG;
-                    let label_ink = if on { colour::ACCENT() } else { colour::TEXT_MUTED() };
-                    p.text(egui::pos2(x, cell.top() + space::MD), egui::Align2::LEFT_TOP, q.label(),
-                        egui::FontId::proportional(text::SMALL), label_ink);
-                    p.text(egui::pos2(x, cell.top() + space::MD + text::SMALL + space::XS), egui::Align2::LEFT_TOP,
-                        n.to_string(), egui::FontId::new(text::TITLE * 1.2, egui::FontFamily::Name(theme::SEMIBOLD.into())), ink);
-                    let foot = if on { "Showing below \u{00B7} click to clear" } else { "Show tasks" };
-                    if hot || on {
-                        p.text(egui::pos2(x, cell.bottom() - space::MD), egui::Align2::LEFT_BOTTOM, foot,
-                            egui::FontId::proportional(text::CAPTION), if on { colour::ACCENT() } else { colour::TEXT_FAINT() });
-                    }
-                    if hot {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let spoken = format!("{}: {n}", q.label());
-                    let r = r.on_hover_text(q.hint());
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, &spoken));
-                    if r.clicked() {
-                        clicked = Some(*q);
-                    }
-                }
+    ui.add_space(space::SM);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(space::XXS, space::XS);
+        for q in Quick::ALL {
+            let n = count(q);
+            if figure(ui, q, n, active == Some(q)) {
+                clicked = Some(q);
             }
-        });
+        }
+    });
     clicked
+}
+
+fn figure(ui: &mut egui::Ui, q: Quick, n: usize, on: bool) -> bool {
+    let font = egui::FontId::new(
+        text::SMALL,
+        egui::FontFamily::Name(if on { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
+    );
+    let label = ui.painter().layout_no_wrap(q.label().to_owned(), font.clone(), if on { colour::TEXT() } else { colour::TEXT_2() });
+    let ink = match q {
+        Quick::Blocked if n > 0 => colour::DANGER(),
+        _ if on => colour::TEXT_2(),
+        _ => colour::TEXT_FAINT(),
+    };
+    let figure = ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(text::SMALL), ink);
+    let width = space::MD * 2.0 + label.size().x + space::XS + figure.size().x;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL), egui::Sense::click());
+    let spoken = format!("{}: {n}", q.label());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, &spoken));
+    let r = crate::desktop::design::motion::operable(ui, r, radius::SM as f32);
+    let hot = r.hovered() || r.has_focus();
+    let rest = if on { colour::SURFACE_ACTIVE() } else { colour::TRANSPARENT() };
+    let fill = crate::desktop::design::motion::hover_fill(ui, r.id.with("fill"), hot && !on, rest, colour::SURFACE_HOVER());
+    let p = ui.painter();
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::SM as f32, fill);
+    }
+    let x = rect.left() + space::MD;
+    let y = rect.center().y;
+    let label_w = label.size().x;
+    p.galley(egui::pos2(x, y - label.size().y / 2.0), label, colour::TEXT());
+    p.galley(egui::pos2(x + label_w + space::XS, y - figure.size().y / 2.0), figure, ink);
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let tip = if on { "Showing these below \u{00B7} click to clear" } else { q.hint() };
+    r.on_hover_text(tip).clicked()
 }
 
 /// This week: what finished each day, large enough to read, beside the list of
@@ -843,11 +745,10 @@ fn overview(ui: &mut egui::Ui, d: &Derived, active: Option<Quick>) -> Option<Qui
 fn this_week(ui: &mut egui::Ui, d: &Derived, rows: &[Value]) -> (Option<String>, bool) {
     let mut open = None;
     let mut all = false;
-    panel(ui, |ui| {
-        let total = d.completed.total;
-        let note = if d.completed.delta.is_empty() { String::new() } else { d.completed.delta.clone() };
-        panel_title(ui, "Finished this week", &format!("{total} \u{00B7} {note}"));
-        ui.add_space(space::MD);
+    shell::section_count_with(ui, "Finished this week", d.completed.total, |ui| {
+        w::caption(ui, &d.completed.delta);
+    });
+    ui.scope(|ui| {
         let width = ui.available_width();
         let chart_w = if width >= 760.0 { width * 0.48 } else { width };
         ui.horizontal_top(|ui| {
@@ -902,7 +803,7 @@ fn week_chart(ui: &mut egui::Ui, buckets: &[f32]) {
         let h = if *v > 0.0 { (v / peak * (plot_bottom - plot_top)).max(4.0) } else { 0.0 };
         if h > 0.0 {
             let bar = egui::Rect::from_min_max(egui::pos2(x, plot_bottom - h), egui::pos2(x + bar_w, plot_bottom));
-            p.rect_filled(bar, 4.0, colour::ACCENT());
+            p.rect_filled(bar, 4.0, colour::INFO());
             p.text(egui::pos2(x + bar_w / 2.0, bar.top() - 2.0), egui::Align2::CENTER_BOTTOM, format!("{}", *v as i64),
                 egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT());
         }
@@ -941,21 +842,17 @@ fn finished_row(ui: &mut egui::Ui, t: &Value) -> bool {
 /// who is stuck reads at a glance. A row filters the table to that person.
 fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String, String)> {
     let mut picked = None;
-    panel(ui, |ui| {
-        ui.horizontal(|ui| {
-            panel_title(ui, "Team", "live work per person");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = space::MD;
-                for (label, c) in [("Not started", colour::TEXT_FAINT()), ("Blocked", colour::DANGER()), ("Ready to ship", colour::INFO()), ("In progress", colour::WARN())] {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::XS;
-                        w::dot(ui, c);
-                        ui.label(RichText::new(label).size(text::CAPTION).color(colour::TEXT_MUTED()));
-                    });
-                }
+    shell::section_with(ui, "Live work per person", |ui| {
+        ui.spacing_mut().item_spacing.x = space::MD;
+        for (label, c) in [("Not started", colour::TEXT_FAINT()), ("Blocked", colour::DANGER()), ("Ready to ship", colour::INFO()), ("In progress", colour::WARN())] {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                w::dot(ui, c);
+                ui.label(RichText::new(label).size(text::CAPTION).color(colour::TEXT_MUTED()));
             });
-        });
-        ui.add_space(space::SM);
+        }
+    });
+    ui.scope(|ui| {
         if d.team.is_empty() {
             w::muted(ui, "Nobody holds live work right now.");
             return;
@@ -963,13 +860,14 @@ fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String,
         let peak = d.team.iter().map(Member::total).max().unwrap_or(1).max(1) as f32;
         for m in &d.team {
             let on = active == Some(m.id.as_str());
+            let under = ui.painter().add(egui::Shape::Noop);
             let r = w::row(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
                 avatar::small(ui, &m.name, size::AVATAR_SM);
                 let name_w = 110.0;
                 let (nr, _) = ui.allocate_exact_size(egui::vec2(name_w, size::ROW), egui::Sense::hover());
                 let g = w::truncated(ui, first_name(&m.name), egui::FontId::proportional(text::SMALL),
-                    if on { colour::ACCENT() } else { colour::TEXT() }, name_w);
+                    colour::TEXT(), name_w);
                 ui.painter().galley(egui::pos2(nr.left(), nr.center().y - g.size().y / 2.0), g, colour::TEXT());
                 let summary = {
                     let mut parts = Vec::new();
@@ -997,7 +895,7 @@ fn team(ui: &mut egui::Ui, d: &Derived, active: Option<&str>) -> Option<(String,
                 ui.add(egui::Label::new(RichText::new(summary).size(text::CAPTION).color(colour::TEXT_MUTED())).truncate());
             });
             if on {
-                ui.painter().rect_stroke(r.rect, radius::SM as f32, egui::Stroke::new(1.0, colour::ACCENT()), egui::StrokeKind::Inside);
+                ui.painter().set(under, egui::Shape::rect_filled(r.rect, radius::SM as f32, colour::SURFACE_ACTIVE()));
             }
             if r.on_hover_text(if on { "Showing their tasks below \u{00B7} click to clear" } else { "Show their tasks below" }).clicked() {
                 picked = Some((m.id.clone(), m.name.clone()));

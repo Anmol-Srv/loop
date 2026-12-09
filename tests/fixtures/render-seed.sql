@@ -27,6 +27,8 @@ DECLARE
   t_long uuid := '22222222-0000-0000-0000-000000000006';
   t_long_agent uuid := '22222222-0000-0000-0000-000000000007';
   venkat uuid; cx uuid;
+  intake uuid;
+  t_filed uuid := '22222222-0000-0000-0000-000000000008';
 BEGIN
   INSERT INTO person (email, name, role, department) VALUES
     ('anmol.srivastava@airtribe.live', 'Anmol', 'admin', 'backend') RETURNING id INTO anmol;
@@ -249,4 +251,22 @@ Errors return `{ok:false, reason}`.$md$, 'UTF8'), NULL, NULL, anmol, now() - int
   INSERT INTO task_plan (task_id, agent_id, summary, plan, created_at) VALUES
     (t_eng, bot, 'Wrap the Jev client in a retry budget: three tries, two seconds each, eight in all.',
      E'1. api/services/jev.js: per-attempt timeout\n2. Budget across attempts\n3. Tests for timeout and exhaustion', now() - interval '1 hour');
+  -- The Inbox: a filing from Slack, an assignment, a comment, and a row that
+  -- was settled and came back when something new happened on it.
+  INSERT INTO agent (owner_id, handle, name, runtime, connected_at, last_seen_at, can_work, can_intake)
+    VALUES (anmol, 'slack-agent', 'Slack Agent', 'other', now() - interval '9 days', now() - interval '1 minute', false, true)
+    RETURNING id INTO intake;
+  INSERT INTO task (id, title, body, status, priority, category, assignee_kind, assignee_person_id, created_at, updated_at) VALUES
+    (t_filed, 'Learners cannot submit assignments on the PM cohort',
+     E'Learners in the PM cohort get \u201cSomething went wrong\u201d on Submit since this morning. Three tickets so far.',
+     'triage', 0, 'bug', 'human', anmol, now() - interval '14 minutes', now() - interval '14 minutes');
+  INSERT INTO task_source (task_id, agent_id, kind, source_key, url, channel, channel_name, author, text, received_at, reason, confidence) VALUES
+    (t_filed, intake, 'slack', 'C01/p1', 'https://airtribe.slack.com/archives/C01/p1', 'C01', 'issues-and-feedback', 'Roshni Ghosh',
+     E'Learners in the PM cohort get \u201cSomething went wrong\u201d on Submit since this morning. Three tickets so far, screenshots in the thread.',
+     now() - interval '15 minutes', 'a bug report: submissions failing for a whole cohort', 0.91);
+  UPDATE task SET assignee_person_id = anmol WHERE title = 'Wire the new rating fields';
+  INSERT INTO notification (person_id, kind, task_id, actor, detail, created_at, read_at) VALUES
+    (anmol, 'assigned', (SELECT id FROM task WHERE title = 'Wire the new rating fields'), 'Dhaval', '', now() - interval '26 hours', now() - interval '20 hours'),
+    (anmol, 'note', t_eng, 'Pratik', 'Can the timeout be configurable per environment? Staging Jev is slower.', now() - interval '50 minutes', NULL);
+  INSERT INTO inbox_state (person_id, task_id, settled_at) VALUES (anmol, t_eng, now() - interval '5 hours');
 END $$;

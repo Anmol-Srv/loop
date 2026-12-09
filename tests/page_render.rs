@@ -35,10 +35,16 @@ const TASK_LONG: &str = "22222222-0000-0000-0000-000000000006";
 const TASK_LONG_AGENT: &str = "22222222-0000-0000-0000-000000000007";
 
 const SHOTS: &[Shot] = &[
+    Shot { name: "inbox", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-question", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-snooze", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-dismiss", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "home", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "mytasks-board", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "settings", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "agents", tab: Tab::Agents, project: None, task: None, signed_in: true },
+    Shot { name: "todo", tab: Tab::Todo, project: None, task: None, signed_in: true },
     Shot { name: "account-menu", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "projects", tab: Tab::Projects, project: None, task: None, signed_in: true },
     Shot { name: "project", tab: Tab::Projects, project: Some(LEAD_RATING), task: None, signed_in: true },
@@ -51,10 +57,11 @@ const SHOTS: &[Shot] = &[
     Shot { name: "long-agent", tab: Tab::Home, project: None, task: Some(TASK_LONG_AGENT), signed_in: true },
     Shot { name: "long-project", tab: Tab::Projects, project: Some(LONG_PROJECT), task: None, signed_in: true },
     Shot { name: "long-projects", tab: Tab::Projects, project: None, task: None, signed_in: true },
-    Shot { name: "long-mytasks", tab: Tab::AllTasks, project: None, task: None, signed_in: true },
+    Shot { name: "long-mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask-held", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "notifications", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-settled", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "login", tab: Tab::Home, project: None, task: None, signed_in: false },
     Shot { name: "palette", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "login-error", tab: Tab::Home, project: None, task: None, signed_in: false },
@@ -89,13 +96,18 @@ fn stage(shot: &Shot, app: &mut App) {
 /// Clicks a `Shot` needs once the page has loaded: popups only exist after
 /// one, and a render that starts every page closed never shows them.
 fn interact(shot: &Shot, harness: &mut Harness<'_>) {
-    let click = match shot.name {
-        "mytasks-board" => harness.query_by_label("Board view"),
-        "account-menu" => harness.query_by_label_contains("Account:"),
-        "newtask" | "newtask-held" => harness.query_by_label("New task"),
-        "notifications" => harness.query_by_label_contains("unread"),
+    const FILED: &str = "Learners cannot submit assignments on the PM cohort";
+    let first = match shot.name {
+        "inbox" | "inbox-dismiss" | "inbox-snooze" => Some(FILED),
         _ => None,
     };
+    if let Some(node) = first.and_then(|l| harness.query_by_label(l)) {
+        node.click();
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+    }
     if shot.name == "notifications" {
         use acp_server::desktop::design::widgets as w;
         w::popup(
@@ -104,7 +116,22 @@ fn interact(shot: &Shot, harness: &mut Harness<'_>) {
                 .detail("It reads the task and sends you a plan to approve before it builds anything."),
         );
         w::toast(&harness.ctx, "Copied.", false);
+        for _ in 0..6 {
+            harness.step();
+        }
     }
+    let click = match shot.name {
+        "mytasks-board" => harness.query_by_label("Board view"),
+        "account-menu" => harness.query_by_label_contains("Account:"),
+        "newtask" | "newtask-held" => harness.query_by_label("New task"),
+        "inbox-question" => harness.query_by_label("Cart totals API"),
+        "inbox-snooze" => harness.query_by_label("Snooze"),
+        "inbox-dismiss" => harness.query_by_label("Dismiss"),
+        "inbox-settled" => harness
+            .query_all_by(|n| n.label().as_deref() == Some("Settled") && n.role() == egui::accesskit::Role::Button)
+            .next(),
+        _ => None,
+    };
     if let Some(node) = click {
         node.click();
         for _ in 0..6 {

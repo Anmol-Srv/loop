@@ -130,8 +130,8 @@ pub(super) fn role_chips(ui: &mut egui::Ui, a: &Value) {
             .on_hover_text("Takes the tasks you hand off and reports back on them.");
     }
     if has(a, Role::Intake) {
-        c::chip(ui, "Files tasks", c::Tone::Info, false)
-            .on_hover_text("Creates tasks for you from what it reads; they land in your Triage.");
+        c::chip(ui, "Files tasks", c::Tone::Neutral, false)
+            .on_hover_text("Creates tasks for you from what it reads; they land in your Inbox.");
     }
 }
 
@@ -1051,7 +1051,7 @@ fn intake_stats(ui: &mut egui::Ui, a: &Value) {
             );
         }
     });
-    w::caption(ui, "Files into your Triage, each task labelled Slack.");
+    w::caption(ui, "Files into your Inbox, each task labelled Slack.");
 }
 
 /// The three things a good setup reports, as ticks, crosses and dashes.
@@ -1302,7 +1302,7 @@ fn connect_dialog(
             w::switch(
                 ui,
                 "Creates tasks for me",
-                "It files what it reads \u{2014} a Slack thread, say \u{2014} as tasks in your Triage, for you to accept or dismiss.",
+                "It files what it reads \u{2014} a Slack thread, say \u{2014} as tasks in your Inbox, for you to accept or dismiss.",
                 &mut draft.intake,
             );
             let no_role = !draft.work && !draft.intake;

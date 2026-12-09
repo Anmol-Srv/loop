@@ -1,0 +1,797 @@
+use std::cell::RefCell;
+
+use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Utc, Weekday};
+use egui_phosphor::regular as icon;
+use serde_json::{json, Value};
+
+use crate::desktop::design::{colour, motion, radius, shell, size, space, status_label, text, theme, viz, widgets as w};
+use crate::desktop::net::Net;
+use crate::desktop::App;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum View {
+    #[default]
+    Inbox,
+    Snoozed,
+    Settled,
+}
+
+impl View {
+    fn key(self) -> &'static str {
+        match self {
+            View::Inbox => LIST,
+            View::Snoozed => "inbox:snoozed",
+            View::Settled => "inbox:settled",
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            View::Inbox => "/api/user/inbox?view=inbox",
+            View::Snoozed => "/api/user/inbox?view=snoozed",
+            View::Settled => "/api/user/inbox?view=settled",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            View::Inbox => "Inbox",
+            View::Snoozed => "Snoozed",
+            View::Settled => "Settled",
+        }
+    }
+
+    fn count(self) -> &'static str {
+        match self {
+            View::Inbox => "inbox",
+            View::Snoozed => "snoozed",
+            View::Settled => "settled",
+        }
+    }
+}
+
+pub const LIST: &str = "inbox:inbox";
+const ACT: &str = "inbox:act";
+const READ: &str = "inbox:read";
+const VIEWS: [View; 3] = [View::Inbox, View::Snoozed, View::Settled];
+const ROW_H: f32 = 54.0;
+const SPLIT_AT: f32 = 720.0;
+const DOT_X: f32 = 8.0;
+const GLYPH_X: f32 = 16.0;
+const TEXT_X: f32 = GLYPH_X + size::ICON_COL + space::XS;
+
+#[derive(Default)]
+struct State {
+    view: View,
+    selected: Option<String>,
+    sent: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+pub fn view() -> View {
+    STATE.with(|s| s.borrow().view)
+}
+
+pub fn open(view: View) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.view != view {
+            s.view = view;
+            s.selected = None;
+        }
+    });
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Counts {
+    pub inbox: usize,
+    pub waiting: usize,
+    pub snoozed: usize,
+    pub settled: usize,
+}
+
+pub fn counts(net: &mut Net) -> Counts {
+    net.get_once(LIST, View::Inbox.path());
+    let c = net.data(LIST).and_then(|d| d.get("counts"));
+    let n = |k: &str| c.and_then(|c| c.get(k)).and_then(Value::as_u64).unwrap_or(0) as usize;
+    Counts {
+        inbox: n("inbox"),
+        waiting: n("waiting"),
+        snoozed: n("snoozed"),
+        settled: n("settled"),
+    }
+}
+
+pub(super) fn handled(net: &mut Net, id: &str) {
+    settle(net, vec![id.to_owned()]);
+}
+
+pub fn replies(ctx: &egui::Context, net: &mut Net) {
+    if !STATE.with(|s| s.borrow().sent) || net.is_loading(ACT) {
+        return;
+    }
+    STATE.with(|s| s.borrow_mut().sent = false);
+    if let Some(e) = net.error(ACT) {
+        w::toast(ctx, format!("Could not update your inbox. {e}"), true);
+    }
+    net.invalidate(ACT);
+    for v in VIEWS {
+        if net.data(v.key()).is_some() {
+            net.refresh(v.key());
+        }
+    }
+}
+
+fn settle(net: &mut Net, ids: Vec<String>) {
+    shift(net, View::Settled, &ids);
+    send(net, "settle", json!({ "taskIds": ids }));
+}
+
+fn snooze(net: &mut Net, ids: Vec<String>, until: DateTime<Utc>) {
+    shift(net, View::Snoozed, &ids);
+    send(net, "snooze", json!({ "taskIds": ids, "until": until.to_rfc3339() }));
+}
+
+fn restore(net: &mut Net, ids: Vec<String>) {
+    shift(net, View::Inbox, &ids);
+    send(net, "restore", json!({ "taskIds": ids }));
+}
+
+fn send(net: &mut Net, verb: &str, body: Value) {
+    net.invalidate(ACT);
+    net.post(ACT, &format!("/api/user/inbox/{verb}"), body);
+    STATE.with(|s| s.borrow_mut().sent = true);
+}
+
+fn shift(net: &mut Net, to: View, ids: &[String]) {
+    let mut moved: Vec<(View, i64, i64)> = Vec::new();
+    for from in VIEWS.into_iter().filter(|v| *v != to) {
+        let (mut n, mut waiting) = (0, 0);
+        net.edit(from.key(), |d| {
+            if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain(|i| {
+                    let hit = ids.iter().any(|id| id == str_at(i, "taskId"));
+                    if hit {
+                        n += 1;
+                        waiting += i64::from(flag(i, "unread") || flag(i, "pending"));
+                    }
+                    !hit
+                });
+            }
+        });
+        if n > 0 {
+            moved.push((from, n, waiting));
+        }
+    }
+    for v in VIEWS {
+        net.edit(v.key(), |d| {
+            let Some(c) = d.get_mut("counts") else { return };
+            for (from, n, waiting) in &moved {
+                add(c, from.count(), -n);
+                add(c, to.count(), *n);
+                if *from == View::Inbox {
+                    add(c, "waiting", -waiting);
+                }
+                if to == View::Inbox {
+                    add(c, "waiting", *waiting);
+                }
+            }
+        });
+    }
+    if to != View::Inbox && net.data(to.key()).is_some() {
+        net.refresh(to.key());
+    }
+}
+
+fn mark_read(net: &mut Net, view: View, id: &str) {
+    let mut pending = false;
+    net.edit(view.key(), |d| {
+        if let Some(i) = d
+            .get_mut("items")
+            .and_then(Value::as_array_mut)
+            .and_then(|a| a.iter_mut().find(|i| str_at(i, "taskId") == id))
+        {
+            pending = flag(i, "pending");
+            i["unread"] = json!(false);
+        }
+    });
+    if view == View::Inbox && !pending {
+        net.edit(LIST, |d| {
+            if let Some(c) = d.get_mut("counts") {
+                add(c, "waiting", -1);
+            }
+        });
+    }
+    net.post(READ, "/api/user/inbox/read", json!({ "taskIds": [id] }));
+    super::notifications::seen_task(net, id);
+}
+
+fn add(c: &mut Value, key: &str, by: i64) {
+    let now = c.get(key).and_then(Value::as_i64).unwrap_or(0);
+    c[key] = json!((now + by).max(0));
+}
+
+enum Act {
+    Select(String),
+    Open(String),
+    Settle(String),
+    Snooze(String, DateTime<Utc>),
+    Restore(String),
+    Retry,
+}
+
+pub fn ui(app: &mut App, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let (view, wanted) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.view, s.selected.clone())
+    });
+    let net = app.net.as_mut().expect("signed in");
+    net.get_once(view.key(), view.path());
+    let data = net.shared(view.key());
+    let error = net.error(view.key()).map(str::to_owned);
+    let loading = net.is_loading(view.key());
+    let counts = counts(net);
+    let rows: &[Value] = data
+        .as_deref()
+        .and_then(|d| d.get("items"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice);
+    let at = wanted
+        .as_deref()
+        .and_then(|id| rows.iter().position(|r| str_at(r, "taskId") == id))
+        .or((!rows.is_empty()).then_some(0));
+    let selected = at.map(|i| str_at(&rows[i], "taskId").to_owned());
+    let going = super::task::dismissing();
+
+    let mut act: Option<Act> = None;
+    let keys_free = !ctx.egui_wants_keyboard_input()
+        && ctx.memory(|m| m.top_modal_layer().is_none() && m.focused().is_none())
+        && going.is_none()
+        && !app.palette.open;
+    let mut snooze_key = false;
+    if keys_free {
+        let (down, up, e, s, enter) = ctx.input(|i| {
+            let plain = i.modifiers.is_none();
+            (
+                plain && (i.key_pressed(egui::Key::J) || i.key_pressed(egui::Key::ArrowDown)),
+                plain && (i.key_pressed(egui::Key::K) || i.key_pressed(egui::Key::ArrowUp)),
+                plain && i.key_pressed(egui::Key::E),
+                plain && i.key_pressed(egui::Key::S),
+                plain && i.key_pressed(egui::Key::Enter),
+            )
+        });
+        if let Some(i) = at {
+            if down && i + 1 < rows.len() {
+                act = Some(Act::Select(str_at(&rows[i + 1], "taskId").to_owned()));
+            } else if up && i > 0 {
+                act = Some(Act::Select(str_at(&rows[i - 1], "taskId").to_owned()));
+            } else if e && view != View::Settled {
+                act = Some(Act::Settle(str_at(&rows[i], "taskId").to_owned()));
+            } else if enter {
+                act = Some(Act::Open(str_at(&rows[i], "taskId").to_owned()));
+            }
+            snooze_key = s && view != View::Settled;
+        }
+    }
+
+    let unread_selected = at.is_some_and(|i| flag(&rows[i], "unread"));
+    let mut from_list = None;
+    let mut from_bar = None;
+    let settled_down = rows.is_empty() && error.is_none() && !(loading && data.is_none());
+    let wide = ui.available_width() >= SPLIT_AT;
+    if wide {
+        shell::split(
+            ui,
+            |ui| from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), counts, &error, loading),
+            |ui| {
+                let Some(id) = selected.as_deref() else {
+                    if settled_down {
+                        empty(ui, view);
+                    }
+                    return;
+                };
+                if going.as_deref() != Some(id) {
+                    from_bar = detail_bar(ui, view, &rows[at.expect("selected is a row")], snooze_key);
+                }
+                super::task::pane(app, ui, id);
+            },
+        );
+    } else {
+        shell::content(ui, |ui| {
+            from_list = list_pane(ui, view, rows, selected.as_deref(), going.as_deref(), counts, &error, loading)
+                .map(|a| match a {
+                    Act::Select(id) => Act::Open(id),
+                    other => other,
+                });
+            if settled_down {
+                empty(ui, view);
+            }
+        });
+    }
+    let act = act.or(from_bar).or(from_list);
+
+    let net = app.net.as_mut().expect("signed in");
+    if let Some(id) = selected.as_deref().filter(|_| wide && unread_selected && view != View::Settled) {
+        mark_read(net, view, id);
+    }
+    let next = |id: &str| -> Option<String> {
+        let i = rows.iter().position(|r| str_at(r, "taskId") == id)?;
+        rows.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| rows.get(j))).map(|r| str_at(r, "taskId").to_owned())
+    };
+    let pick = match act {
+        Some(Act::Select(id)) => Some(id),
+        Some(Act::Open(id)) => {
+            app.task = Some(id);
+            None
+        }
+        Some(Act::Settle(id)) => {
+            let n = next(&id);
+            settle(net, vec![id]);
+            n
+        }
+        Some(Act::Snooze(id, until)) => {
+            let n = next(&id);
+            snooze(net, vec![id], until);
+            w::toast(&ctx, format!("Snoozed until {}.", when(until)), false);
+            n
+        }
+        Some(Act::Restore(id)) => {
+            let n = next(&id);
+            restore(net, vec![id]);
+            w::toast(&ctx, "Back in your Inbox.", false);
+            n
+        }
+        Some(Act::Retry) => {
+            net.invalidate(view.key());
+            selected.clone()
+        }
+        None => selected.clone(),
+    };
+    STATE.with(|s| s.borrow_mut().selected = pick);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_pane(
+    ui: &mut egui::Ui,
+    view: View,
+    rows: &[Value],
+    selected: Option<&str>,
+    going: Option<&str>,
+    counts: Counts,
+    error: &Option<String>,
+    loading: bool,
+) -> Option<Act> {
+    let n = match view {
+        View::Inbox => counts.inbox,
+        View::Snoozed => counts.snoozed,
+        View::Settled => counts.settled,
+    };
+    shell::toolbar(ui, |ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(view.title())
+                    .size(text::CARD)
+                    .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+                    .color(colour::TEXT()),
+            )
+            .selectable(false),
+        );
+        if n > 0 {
+            ui.label(egui::RichText::new(n.to_string()).size(text::SMALL).color(colour::TEXT_FAINT()));
+        }
+    });
+    if let Some(err) = error {
+        ui.add_space(space::SM);
+        if w::error_retry(ui, &format!("Could not load your {}. {err}", view.title().to_lowercase())) {
+            return Some(Act::Retry);
+        }
+        return None;
+    }
+    if rows.is_empty() {
+        if loading {
+            ui.add_space(space::SM);
+            w::loading(ui, &format!("Loading your {}", view.title().to_lowercase()));
+        }
+        return None;
+    }
+
+    let mut act = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let today = Local::now().date_naive();
+    let mut heading: Option<&str> = None;
+    for r in rows {
+        if view == View::Inbox {
+            let day = stamp(str_at(r, "at")).map(|t| t.with_timezone(&Local).date_naive());
+            let group = if day == Some(today) { "Today" } else { "Earlier" };
+            if heading != Some(group) {
+                group_label(ui, group, heading.is_none());
+                heading = Some(group);
+            }
+        }
+        let id = str_at(r, "taskId");
+        let response = row(ui, r, view, selected == Some(id), going == Some(id));
+        if response.clicked() {
+            act = Some(Act::Select(id.to_owned()));
+        }
+        if response.double_clicked() {
+            act = Some(Act::Open(id.to_owned()));
+        }
+        viz::context_menu(&response, |ui| {
+            if viz::menu_item(ui, "Open", false, None) {
+                act = Some(Act::Open(id.to_owned()));
+            }
+            match view {
+                View::Settled => {
+                    if viz::menu_item(ui, "Move to Inbox", false, None) {
+                        act = Some(Act::Restore(id.to_owned()));
+                    }
+                }
+                _ => {
+                    if viz::menu_item_with(ui, icon::CHECK, "Settle", "E") {
+                        act = Some(Act::Settle(id.to_owned()));
+                    }
+                    viz::submenu(ui, "Snooze", None, |ui| {
+                        if let Some(until) = snooze_items(ui) {
+                            act = Some(Act::Snooze(id.to_owned(), until));
+                        }
+                    });
+                    if view == View::Snoozed && viz::menu_item(ui, "Move to Inbox", false, None) {
+                        act = Some(Act::Restore(id.to_owned()));
+                    }
+                }
+            }
+            viz::menu_rule(ui);
+            if viz::menu_item(ui, "Copy title", false, None) {
+                ui.ctx().copy_text(str_at(r, "title").to_owned());
+            }
+        });
+    }
+    if view == View::Inbox {
+        ui.add_space(space::LG);
+        ui.horizontal(|ui| {
+            ui.add_space(space::SM);
+            w::caption(ui, "J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens");
+        });
+    }
+    act
+}
+
+fn group_label(ui: &mut egui::Ui, label: &str, first: bool) {
+    ui.add_space(if first { space::XS } else { space::LG });
+    ui.horizontal(|ui| {
+        ui.add_space(space::SM);
+        ui.label(
+            egui::RichText::new(label)
+                .size(text::CAPTION)
+                .family(egui::FontFamily::Name(theme::MEDIUM.into()))
+                .color(colour::TEXT_FAINT()),
+        );
+    });
+    ui.add_space(space::XS);
+}
+
+fn row(ui: &mut egui::Ui, r: &Value, view: View, selected: bool, going: bool) -> egui::Response {
+    let title = str_at(r, "title");
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::click());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title);
+        info.selected = Some(selected);
+        info
+    });
+    let response = motion::operable(ui, response, radius::MD as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = if going {
+        colour::DANGER_BG()
+    } else if selected {
+        colour::SURFACE_ACTIVE()
+    } else {
+        motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER())
+    };
+    let p = ui.painter();
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::MD as f32, fill);
+    }
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let unread = flag(r, "unread") && view != View::Settled;
+    let line1 = rect.top() + ROW_H * 0.34;
+    let line2 = rect.top() + ROW_H * 0.68;
+    if unread {
+        p.circle_filled(egui::pos2(rect.left() + DOT_X, line1), 3.0, colour::ACCENT());
+    }
+    let (glyph, ink) = glyph(r);
+    p.text(
+        egui::pos2(rect.left() + GLYPH_X + size::ICON_COL / 2.0, line1),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(text::HEADING),
+        ink,
+    );
+
+    let age = match view {
+        View::Inbox => short_age(str_at(r, "at")),
+        View::Snoozed => stamp(str_at(r, "snoozedUntil")).map(when).unwrap_or_default(),
+        View::Settled => short_age(str_at(r, "settledAt")),
+    };
+    let age = p.layout_no_wrap(age, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT());
+    let right = rect.right() - space::SM;
+    let x = rect.left() + TEXT_X;
+    let title_font = if unread {
+        egui::FontId::new(text::BODY, egui::FontFamily::Name(theme::SEMIBOLD.into()))
+    } else {
+        egui::FontId::proportional(text::BODY)
+    };
+    let title_ink = if unread || selected { colour::TEXT() } else { colour::TEXT_2() };
+    let room = (right - age.size().x - space::SM - x).max(0.0);
+    let t = w::truncated(ui, title, title_font, title_ink, room);
+    let why = w::truncated(
+        ui,
+        &reason(r),
+        egui::FontId::proportional(text::SMALL),
+        colour::TEXT_MUTED(),
+        (right - x).max(0.0),
+    );
+    let p = ui.painter();
+    p.galley(egui::pos2(x, line1 - t.size().y / 2.0), t, title_ink);
+    p.galley(egui::pos2(x, line2 - why.size().y / 2.0), why, colour::TEXT_MUTED());
+    p.galley(egui::pos2(right - age.size().x, line1 - age.size().y / 2.0), age, colour::TEXT_FAINT());
+    response
+}
+
+fn glyph(r: &Value) -> (&'static str, egui::Color32) {
+    if flag(r, "back") {
+        return (icon::ARROW_U_UP_LEFT, colour::TEXT_MUTED());
+    }
+    let pending = flag(r, "pending");
+    match str_at(r, "kind") {
+        "filing" => (icon::TRAY_ARROW_DOWN, colour::TEXT_MUTED()),
+        "question" if pending => (icon::CHAT_CIRCLE_DOTS, colour::ASK()),
+        "question" => (icon::CHAT_CIRCLE_DOTS, colour::TEXT_MUTED()),
+        "plan" => (icon::LIST_NUMBERS, colour::TEXT_MUTED()),
+        "review" | "submitted" => (icon::EYE, colour::TEXT_MUTED()),
+        "assigned" => (icon::USER_PLUS, colour::TEXT_MUTED()),
+        "status" => (icon::ARROW_RIGHT, colour::TEXT_MUTED()),
+        "unblocked" => (icon::LOCK_SIMPLE_OPEN, colour::TEXT_MUTED()),
+        _ => (icon::CHAT_TEXT, colour::TEXT_MUTED()),
+    }
+}
+
+fn reason(r: &Value) -> String {
+    let actor = str_at(r, "actor");
+    let who = |fallback: &str| if actor.is_empty() { fallback.to_owned() } else { actor.to_owned() };
+    let detail = str_at(r, "detail").lines().next().unwrap_or("").trim();
+    let words = match str_at(r, "kind") {
+        "filing" => filing(r),
+        "question" => format!("{} is waiting on your answer", who("Your agent")),
+        "plan" => format!("{} sent a plan to approve", who("Your agent")),
+        "review" | "submitted" => format!("{} submitted it for review", who("Your agent")),
+        "assigned" => format!("{} assigned it to you", who("Someone")),
+        "status" => format!("{} moved it to {}", who("Someone"), status_label(detail)),
+        "note" if detail.is_empty() => format!("{} commented", who("Someone")),
+        "note" => format!("{}: {detail}", who("Someone")),
+        "unblocked" if detail.is_empty() => "Unblocked".to_owned(),
+        "unblocked" => format!("Unblocked: {detail} is done"),
+        _ => detail.to_owned(),
+    };
+    if !flag(r, "back") {
+        return words;
+    }
+    let from = if r.get("settledAt").is_some_and(|v| !v.is_null()) { "Settled" } else { "Snoozed" };
+    format!("Back from {from}: {words}")
+}
+
+fn filing(r: &Value) -> String {
+    let src = r.get("source").filter(|s| s.is_object());
+    let field = |k: &str| src.and_then(|s| s.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty());
+    match (field("author"), field("channelName")) {
+        (Some(a), Some(c)) => format!("{a} in #{c}"),
+        (Some(a), None) => format!("{a} in a direct message"),
+        (None, Some(c)) => format!("Filed from #{c}"),
+        (None, None) => match field("agent") {
+            Some(agent) => format!("{agent} filed it for you"),
+            None => "Filed for you".to_owned(),
+        },
+    }
+}
+
+fn detail_bar(ui: &mut egui::Ui, view: View, r: &Value, snooze_key: bool) -> Option<Act> {
+    let id = str_at(r, "taskId");
+    let mut act = None;
+    shell::toolbar(ui, |ui| {
+        if view == View::Settled {
+            if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
+                act = Some(Act::Restore(id.to_owned()));
+            }
+        } else {
+            if w::keyed(ui, "Settle", "E", w::Emphasis::Ghost, true)
+                .on_hover_text("Clear it from your Inbox until something new happens on it")
+                .clicked()
+            {
+                act = Some(Act::Settle(id.to_owned()));
+            }
+            let snooze = w::keyed(ui, "Snooze", "S", w::Emphasis::Ghost, true);
+            if snooze_key {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&snooze));
+            }
+            viz::click_menu(&snooze, |ui| {
+                if let Some(until) = snooze_items(ui) {
+                    act = Some(Act::Snooze(id.to_owned(), until));
+                }
+            });
+            if view == View::Snoozed {
+                if let Some(until) = stamp(str_at(r, "snoozedUntil")) {
+                    w::caption(ui, &format!("Until {}", when(until)));
+                }
+                if w::keyed(ui, "Move to Inbox", "", w::Emphasis::Ghost, true).clicked() {
+                    act = Some(Act::Restore(id.to_owned()));
+                }
+            }
+        }
+        if viz::icon_action(ui, icon::ARROW_SQUARE_OUT, "Open the full page (Enter)").clicked() {
+            act = Some(Act::Open(id.to_owned()));
+        }
+    });
+    act
+}
+
+fn snooze_items(ui: &mut egui::Ui) -> Option<DateTime<Utc>> {
+    let mut picked = None;
+    for (label, at) in snooze_options(Local::now()) {
+        if viz::menu_item_with(ui, icon::CLOCK, label, &when(at)) {
+            picked = Some(at);
+        }
+    }
+    viz::menu_rule(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(space::SM);
+        w::caption(ui, "Pick a day");
+    });
+    ui.add_space(space::XS);
+    let start = Local::now().date_naive();
+    egui::Grid::new("inbox:snooze-days").spacing(egui::vec2(space::XXS, space::XXS)).show(ui, |ui| {
+        for week in 0..2 {
+            for d in 0..7 {
+                let day = start + Duration::days(1 + week * 7 + d);
+                let label = format!("{} {}", &day.weekday().to_string()[..2], day.day());
+                if day_button(ui, &label) {
+                    picked = at_nine(day);
+                    ui.close();
+                }
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(space::XS);
+    picked
+}
+
+fn day_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(text::CAPTION), colour::TEXT_2());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x.max(30.0) + space::XS, size::ROW - 4.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        ui.painter().rect_filled(rect, radius::SM as f32, colour::SURFACE_HOVER());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let ink = if hot { colour::TEXT() } else { colour::TEXT_2() };
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    response.clicked()
+}
+
+fn snooze_options(now: DateTime<Local>) -> Vec<(&'static str, DateTime<Utc>)> {
+    let today = now.date_naive();
+    let mut out = vec![("In 1 hour", (now + Duration::hours(1)).with_timezone(&Utc))];
+    if let Some(evening) = local_at(today, 20).filter(|t| *t > now + Duration::hours(1)) {
+        out.push(("This evening", evening.with_timezone(&Utc)));
+    }
+    if let Some(t) = at_nine(today + Duration::days(1)) {
+        out.push(("Tomorrow morning", t));
+    }
+    let to_monday = match today.weekday() {
+        Weekday::Mon => 7,
+        d => 7 - i64::from(d.num_days_from_monday()),
+    };
+    if let Some(t) = at_nine(today + Duration::days(to_monday)) {
+        out.push(("Next week", t));
+    }
+    out
+}
+
+fn local_at(day: chrono::NaiveDate, hour: u32) -> Option<DateTime<Local>> {
+    Local.from_local_datetime(&day.and_time(NaiveTime::from_hms_opt(hour, 0, 0)?)).earliest()
+}
+
+fn at_nine(day: chrono::NaiveDate) -> Option<DateTime<Utc>> {
+    local_at(day, 9).map(|t| t.with_timezone(&Utc))
+}
+
+fn when(at: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&Local);
+    if local.date_naive() == Local::now().date_naive() {
+        local.format("%-I:%M %p").to_string()
+    } else {
+        local.format("%a %-I:%M %p").to_string()
+    }
+}
+
+fn short_age(raw: &str) -> String {
+    let Some(then) = stamp(raw) else { return String::new() };
+    let secs = (Utc::now() - then).num_seconds().max(0);
+    match secs {
+        s if s < 60 => "now".to_owned(),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s if s < 7 * 86_400 => then.with_timezone(&Local).format("%a").to_string(),
+        _ => then.with_timezone(&Local).format("%-d %b").to_string(),
+    }
+}
+
+fn empty(ui: &mut egui::Ui, view: View) {
+    ui.add_space(space::XXL * 2.0);
+    let (title, detail) = match view {
+        View::Inbox => (
+            "Nothing waits on you.",
+            "Filings, agent questions, plans, reviews and changes to your tasks land here. Settle one with E and it stays away until something new happens on it.",
+        ),
+        View::Snoozed => ("Nothing snoozed.", "Press S on an Inbox row to bring it back at a time you pick."),
+        View::Settled => ("Nothing settled yet.", "Rows you settle wait here, and come back to the Inbox on news."),
+    };
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(420.0);
+        ui.label(egui::RichText::new(title).size(text::HEADING).family(egui::FontFamily::Name(theme::SEMIBOLD.into())).color(colour::TEXT()));
+        ui.add_space(space::XS);
+        ui.label(egui::RichText::new(detail).size(text::SMALL).color(colour::TEXT_MUTED()));
+    });
+}
+
+fn stamp(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw).ok().map(|t| t.with_timezone(&Utc))
+}
+
+fn flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn str_at<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snooze_offers_real_times_in_order() {
+        let wed_3pm = Local.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
+        let options = snooze_options(wed_3pm);
+        let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
+        assert_eq!(labels, ["In 1 hour", "This evening", "Tomorrow morning", "Next week"]);
+        assert!(options.windows(2).all(|w| w[0].1 < w[1].1));
+        let monday = options[3].1.with_timezone(&Local);
+        assert_eq!((monday.weekday(), monday.day()), (Weekday::Mon, 14));
+
+        let late = Local.with_ymd_and_hms(2026, 12, 14, 21, 0, 0).unwrap();
+        let options = snooze_options(late);
+        assert!(!options.iter().any(|(l, _)| *l == "This evening"));
+        assert_eq!(options.last().unwrap().1.with_timezone(&Local).day(), 21);
+    }
+
+    #[test]
+    fn reasons_say_who_and_where() {
+        let filed = |src: Value| reason(&serde_json::json!({"kind": "filing", "source": src}));
+        assert_eq!(filed(serde_json::json!({"author": "Priya", "channelName": "bugs"})), "Priya in #bugs");
+        assert_eq!(filed(serde_json::json!({"author": "Rahul"})), "Rahul in a direct message");
+        assert_eq!(filed(serde_json::json!({"agent": "Slack Agent"})), "Slack Agent filed it for you");
+        assert_eq!(filed(Value::Null), "Filed for you");
+        let r = serde_json::json!({"kind": "plan", "actor": "Hermes", "back": true, "settledAt": "2026-12-09T10:00:00Z"});
+        assert_eq!(reason(&r), "Back from Settled: Hermes sent a plan to approve");
+        assert_eq!(reason(&serde_json::json!({"kind": "question"})), "Your agent is waiting on your answer");
+    }
+}

@@ -130,14 +130,15 @@ fn page<'a>(
 fn the_task_page_hands_off_only_to_an_agent_that_works() {
     let f = fixtures(json!([slack(), worker()]));
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::MyTasks, Some(TASK));
-    // One working agent: a button that names it, not a picker with Slack in it.
+    let mut p = page(&app, &f, Tab::MyTasks, Some(TASK));
+    p.button("More actions").click();
+    p.steps(3);
     assert!(!p
         .button("Hand off to Airtribe")
         .accesskit_node()
         .is_disabled());
     assert!(!p.has("Hand off to Slack Agent"));
-    assert!(!p.has("Hand off to\u{2026}"));
+    assert!(!p.has("Hand off to"), "one working agent is an item, not a submenu");
 }
 
 #[test]
@@ -154,7 +155,9 @@ fn an_agent_from_before_roles_still_takes_hand_offs() {
     old.as_object_mut().unwrap().remove("canWork");
     let f = fixtures(json!([old]));
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::MyTasks, Some(TASK));
+    let mut p = page(&app, &f, Tab::MyTasks, Some(TASK));
+    p.button("More actions").click();
+    p.steps(3);
     assert!(p.has("Hand off to Airtribe"));
 }
 

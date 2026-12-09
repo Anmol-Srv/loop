@@ -7,6 +7,7 @@ pub mod chrome;
 pub mod login;
 pub mod task;
 pub mod home;
+pub mod inbox;
 pub mod mytasks;
 pub mod new_task;
 pub mod palette;

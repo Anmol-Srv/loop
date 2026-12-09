@@ -1,14 +1,14 @@
-//! Intake agents: the Triage tab and My Tasks' line to it, the task page's
-//! Source card and category, Accept / Dismiss from the row (hover icons, A/D),
-//! the menu and the page, the
-//! connect flow's intake role, the agent card's intake stats, and Home's
-//! triage items — from fixture JSON in the shapes of
+//! Intake agents: filings in the Inbox, Accept / Dismiss from its detail pane
+//! (A/D, in-place reason, the More menu), the task page's Source card and
+//! category, the connect flow's intake role, the agent card's intake stats,
+//! and My work and Team leaving filings to the Inbox — from fixture JSON in
+//! the shapes of
 //! docs/superpowers/plans/2026-09-25-intake-agents.md.
 //!
 //! `renders` draws each surface at 1440 and 820 into
 //! docs/design-mocks/render/intake/:
 //!   cargo test --features app --test intake_ui -- --ignored --nocapture
-//! and the Triage tab, My Tasks' line to it and the task page's decision into
+//! and the Inbox and the task page's decision into
 //! docs/design-mocks/render/triage/.
 #![cfg(feature = "app")]
 
@@ -143,13 +143,6 @@ fn base(viewer: Value) -> Fixtures {
         ("board:people", json!([])),
         ("board:projects", projects()),
     ]
-}
-
-fn my_tasks(with_triage: bool, intake: bool) -> Fixtures {
-    let mut f = base(me(ME));
-    f.push(("agents:mine", agents(intake)));
-    f.push(("mytasks:mine", mine(with_triage)));
-    f
 }
 
 fn task_page_fixtures(id: &str, owner: bool) -> Fixtures {
@@ -310,113 +303,101 @@ fn row_node<'a>(p: &'a Page<'_>, title: &'a str) -> egui_kittest::Node<'a> {
         .unwrap_or_else(|| panic!("no row {title}"))
 }
 
-fn hover_row(p: &mut Page<'_>, title: &str) {
-    row_node(p, title).hover();
-    p.steps(4);
+fn filing(id: &str, title: &str, src: Value, minutes: i64) -> Value {
+    json!({"id": id, "taskId": id, "title": title, "kind": "filing", "status": "triage", "unread": true,
+        "at": ago(minutes), "source": src})
+}
+
+fn inbox(with_filings: bool) -> Value {
+    let items: Vec<Value> = if with_filings {
+        vec![
+            filing(BUG, BUG_TITLE, source(false, true), 12),
+            filing(
+                IDEA,
+                IDEA_TITLE,
+                json!({"kind": "slack", "channelName": "sales-floor", "author": "Karan", "agentName": "Slack Agent"}),
+                48,
+            ),
+            filing(DM, DM_TITLE, source(true, true), 95),
+        ]
+    } else {
+        vec![]
+    };
+    let n = items.len();
+    json!({"items": items, "counts": {"inbox": n, "waiting": n, "snoozed": 0, "settled": 0}})
+}
+
+fn inbox_fixtures(with_filings: bool) -> Fixtures {
+    let mut f = task_page_fixtures(BUG, true);
+    f.push(("mytasks:mine", mine(with_filings)));
+    f.push(("inbox:inbox", inbox(with_filings)));
+    f
+}
+
+fn reason_field(p: &Page<'_>) -> bool {
+    p.harness
+        .query_all_by(|n| n.placeholder().is_some_and(|h| h.starts_with("Already fixed")))
+        .next()
+        .is_some()
 }
 
 #[test]
-fn my_tasks_leads_with_one_line_to_triage() {
-    let f = my_tasks(true, true);
+fn the_inbox_lists_filings_with_where_they_came_from() {
+    let f = inbox_fixtures(true);
     let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1100.0), false);
-    assert!(p.has("3 to triage"), "one line, not the group");
-    assert!(!p.has(BUG_TITLE), "the filings live on the Triage tab");
-    // Triage is not in the list below, which keeps the rest.
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+    assert!(p.has(BUG_TITLE) && p.has(IDEA_TITLE) && p.has(DM_TITLE));
+    assert!(p.has("Accept") && p.has("Dismiss"), "the first filing is open beside the list");
+    row_node(&p, DM_TITLE).click();
+    p.steps(3);
+    assert_eq!(p.open().1, None, "a click selects, it does not leave the Inbox");
+    p.harness.key_press(egui::Key::K);
+    p.steps(2);
+    p.harness.key_press(egui::Key::Enter);
+    p.steps(2);
+    assert_eq!(p.open().1.as_deref(), Some(IDEA), "K moves up, Enter opens the page");
+}
+
+#[test]
+fn my_work_leaves_filings_to_the_inbox() {
+    let f = inbox_fixtures(true);
+    let app = RefCell::new(None);
+    let p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1100.0), false);
+    assert!(!p.has(BUG_TITLE) && !p.has_part("to triage"));
     assert!(p.has("Rate leads by role bucket"));
     assert!(p.has("Payment sheet sync retries"));
-    p.harness.get_by_label("3 to triage").click();
-    p.steps(3);
-    assert!(tab(&p) == Tab::Triage);
-    assert!(p.has(BUG_TITLE));
 }
 
 #[test]
-fn triage_is_a_tab_from_the_sidebar() {
-    let f = my_tasks(true, true);
-    let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1100.0), false);
-    p.harness
-        .get_by(|n| {
-            n.label().as_deref() == Some("Triage") && n.role() == egui::accesskit::Role::Button
-        })
-        .click();
-    p.steps(3);
-    assert!(tab(&p) == Tab::Triage);
-    assert!(p.has("3 waiting on a yes or a no"));
-    assert!(p.has(BUG_TITLE) && p.has(DM_TITLE));
-    assert!(p.has_part("Slack \u{00B7} #issues-and-feedback \u{00B7} Priya \u{00B7} 12m"));
-    assert!(p.has_part("Slack \u{00B7} Direct message \u{00B7} Rahul Mehta"));
-    assert!(p.has("Bug") && p.has("Feature") && p.has("Feedback"));
-    // A click on a row opens the task.
-    row_node(&p, BUG_TITLE).click();
-    p.steps(2);
-    assert_eq!(p.open().1.as_deref(), Some(BUG));
-}
-
-#[test]
-fn triage_opens_from_the_palette() {
-    let f = my_tasks(true, true);
+fn the_inbox_opens_from_the_palette() {
+    let f = inbox_fixtures(true);
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Home, None, (1440.0, 1100.0), false);
-    p.harness
-        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    p.harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
     p.steps(2);
-    p.harness.event(egui::Event::Text("Triage".into()));
+    p.harness.event(egui::Event::Text("Inbox".into()));
     p.steps(2);
     p.harness.key_press(egui::Key::Enter);
     p.steps(3);
-    assert!(tab(&p) == Tab::Triage);
+    assert!(tab(&p) == Tab::Inbox);
 }
 
 #[test]
-fn rows_are_quiet_until_hovered() {
-    let f = my_tasks(true, true);
+fn a_and_d_decide_the_selected_filing() {
+    let f = inbox_fixtures(true);
     let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Triage, None, (1440.0, 1100.0), false);
-    let accept = format!("Accept {BUG_TITLE}");
-    assert!(!p.has(&accept) && !p.has("Accept"), "no buttons at rest");
-    assert!(!p.has("Accept into a project"), "no split button");
-    hover_row(&mut p, BUG_TITLE);
-    assert!(p.has(&accept) && p.has(&format!("Dismiss {BUG_TITLE}")));
-    assert!(
-        !p.has(&format!("Accept {DM_TITLE}")),
-        "only the row pointed at"
-    );
-    p.button(&accept);
-    p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
-    p.steps(3);
-    assert!(p.has("Accepted \u{2014} it is an open task now."));
-    assert_eq!(p.open(), (None, None), "a decision is not a visit");
-}
-
-#[test]
-fn a_and_d_decide_the_hovered_row() {
-    let f = my_tasks(true, true);
-    let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Triage, None, (1440.0, 1100.0), false);
-    hover_row(&mut p, DM_TITLE);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
     p.harness.key_press(egui::Key::D);
     p.steps(3);
-    assert!(p.has(&format!("Dismiss \u{201c}{DM_TITLE}\u{201d}?")));
-    // Typing a reason with an A in it is typing, not a decision.
-    p.harness
-        .get_by(|n| {
-            n.placeholder()
-                .is_some_and(|h| h.starts_with("Already fixed"))
-        })
-        .focus();
-    p.steps(1);
+    assert!(reason_field(&p) && p.has("Keep"), "dismiss asks in place");
+    assert!(!p.has(&format!("Dismiss \u{201c}{BUG_TITLE}\u{201d}?")), "not in a dialog");
     p.harness.key_press(egui::Key::A);
     p.steps(2);
-    assert!(
-        p.has(&format!("Dismiss \u{201c}{DM_TITLE}\u{201d}?")),
-        "still asking"
-    );
+    assert!(reason_field(&p), "typing a reason with an A in it is typing, not a decision");
     p.harness.key_press(egui::Key::Escape);
     p.steps(3);
+    assert!(!reason_field(&p), "Escape keeps it");
 
-    hover_row(&mut p, BUG_TITLE);
     p.harness.key_press(egui::Key::A);
     p.steps(2);
     p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
@@ -425,86 +406,34 @@ fn a_and_d_decide_the_hovered_row() {
 }
 
 #[test]
-fn a_decision_leaves_the_list_at_once_and_the_rest_stay_while_it_lands() {
+fn a_decision_leaves_the_inbox_at_once() {
     let once: Fixtures = Vec::new();
     let app = RefCell::new(None);
-    let mut p = page(&app, &once, Tab::Triage, None, (1440.0, 1100.0), false);
-    for (k, v) in my_tasks(true, true) {
-        p.seed(k, v);
+    let mut p = page(&app, &once, Tab::Inbox, None, (1440.0, 1100.0), false);
+    for _ in 0..2 {
+        for (k, v) in inbox_fixtures(true) {
+            p.seed(k, v);
+        }
+        p.steps(4);
     }
-    p.steps(4);
-    hover_row(&mut p, BUG_TITLE);
     p.harness.key_press(egui::Key::A);
     p.steps(2);
     assert!(!p.has(BUG_TITLE), "gone before the server answers");
     assert!(p.has(DM_TITLE) && p.has(IDEA_TITLE));
-
     p.seed("tasks:action", json!({"id": BUG, "status": "open"}));
     p.steps(3);
     assert!(p.has("Accepted \u{2014} it is an open task now."));
-    assert!(p.has(DM_TITLE), "the list stays on screen while it refetches");
-    assert!(!p.has("Loading triage"));
+    assert!(p.has(DM_TITLE) && p.has(IDEA_TITLE), "the rest stay while it lands");
 }
 
 #[test]
-fn accept_into_is_on_the_right_click_menu() {
-    let f = my_tasks(true, true);
+fn dismiss_takes_an_optional_reason_in_place() {
+    let f = inbox_fixtures(true);
     let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Triage, None, (1440.0, 1100.0), false);
-    row_node(&p, BUG_TITLE).click_secondary();
-    p.steps(3);
-    for item in [
-        "Open",
-        "Accept",
-        "Accept into",
-        "Dismiss\u{2026}",
-        "Copy title",
-    ] {
-        assert!(p.has(item), "{item}");
-    }
-    p.harness.get_by_label("Accept into").hover();
-    p.steps(3);
-    assert!(p.has("Checkout redesign"));
-    assert!(!p.has("Old launch"), "archived projects are not offered");
-    p.button("Checkout redesign");
-    p.seed(
-        "tasks:action",
-        json!({"id": BUG, "status": "open", "projectId": CHECKOUT}),
-    );
-    p.steps(3);
-    assert!(p.has("Accepted into Checkout redesign."));
-}
-
-#[test]
-fn dismiss_asks_for_an_optional_reason() {
-    let f = my_tasks(true, true);
-    let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Triage, None, (1440.0, 1100.0), false);
-    let dismiss = format!("Dismiss {BUG_TITLE}");
-    hover_row(&mut p, BUG_TITLE);
-    p.button(&dismiss);
-    assert!(p.has(&format!("Dismiss \u{201c}{BUG_TITLE}\u{201d}?")));
-    p.harness.key_press(egui::Key::Escape);
-    p.steps(3);
-    assert!(
-        !p.has(&format!("Dismiss \u{201c}{BUG_TITLE}\u{201d}?")),
-        "Escape leaves it in triage"
-    );
-
-    hover_row(&mut p, BUG_TITLE);
-    p.button(&dismiss);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+    p.button("Dismiss");
     p.harness
-        .get_by(|n| {
-            n.placeholder()
-                .is_some_and(|h| h.starts_with("Already fixed"))
-        })
-        .focus();
-    p.steps(1);
-    p.harness
-        .get_by(|n| {
-            n.placeholder()
-                .is_some_and(|h| h.starts_with("Already fixed"))
-        })
+        .get_by(|n| n.placeholder().is_some_and(|h| h.starts_with("Already fixed")))
         .type_text("Fixed in #4821");
     p.steps(1);
     p.harness.key_press(egui::Key::Enter);
@@ -515,24 +444,28 @@ fn dismiss_asks_for_an_optional_reason() {
 }
 
 #[test]
-fn an_empty_triage_tab_stays_put() {
-    let mut f = my_tasks(false, true);
-    f[1] = (
-        "sidebar:counts",
-        json!({"myOpen": 2, "activeProjects": 3, "triage": 0}),
-    );
+fn accept_into_is_in_the_more_menu() {
+    let f = inbox_fixtures(true);
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Triage, None, (1440.0, 1100.0), false);
-    assert!(tab(&p) == Tab::Triage);
-    assert!(p.has("Nothing to triage."));
-    assert!(p.has("Tasks your intake agents file land here."));
-    assert!(p.has("Triage"), "the sidebar row stays while you are on it");
-    drop(p);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+    p.button("More actions");
+    p.harness.get_by_label("Accept into").hover();
+    p.steps(3);
+    assert!(p.has("Checkout redesign"));
+    assert!(!p.has("Old launch"), "archived projects are not offered");
+    p.button("Checkout redesign");
+    p.seed("tasks:action", json!({"id": BUG, "status": "open", "projectId": CHECKOUT}));
+    p.steps(3);
+    assert!(p.has("Accepted into Checkout redesign."));
+}
 
-    // Elsewhere, with nothing waiting, neither the row nor the line shows.
+#[test]
+fn an_empty_inbox_says_what_lands_there() {
+    let f = inbox_fixtures(false);
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1100.0), false);
-    assert!(!p.has("Triage") && !p.has_part("to triage"));
+    let p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+    assert!(p.has("Nothing waits on you."));
+    assert!(p.has_part("Filings, agent questions, plans"));
 }
 
 #[test]
@@ -643,24 +576,18 @@ fn an_intake_agent_card_shows_what_it_filed() {
     assert!(p.has("in triage") && p.has("accepted") && p.has("dismissed"));
     assert!(p.has("12") && p.has("4"));
     // Its filings are standalone and labelled, not a project to open.
-    assert!(p.has("Files into your Triage, each task labelled Slack."));
+    assert!(p.has("Files into your Inbox, each task labelled Slack."));
 }
 
 #[test]
-fn home_lists_triage_as_needing_attention() {
+fn team_leaves_filings_to_the_inbox() {
     let f = home_fixtures();
     let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
-    assert!(p.has("Needs attention"));
-    assert!(p.has("Slack Agent filed a bug \u{00B7} accept or dismiss"));
-    assert!(p.has("Slack Agent filed a feature request \u{00B7} accept or dismiss"));
-    p.harness
-        .get_all_by_label(BUG_TITLE)
-        .next()
-        .unwrap()
-        .click();
-    p.steps(2);
-    assert_eq!(p.open().1.as_deref(), Some(BUG));
+    let p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
+    assert!(p.has("Team"));
+    assert!(!p.has_part("accept or dismiss"), "no filings in Needs attention");
+    assert!(!p.has(BUG_TITLE), "nor in the table");
+    assert!(p.has("Rate leads by role bucket"));
 }
 
 // -------------------------------------------------------------------- renders
@@ -703,33 +630,19 @@ fn renders() {
         p.button("Cancel");
         drop(p);
 
-        let f = my_tasks(true, true);
+        let f = inbox_fixtures(true);
         let app = RefCell::new(None);
-        let mut p = page(&app, &f, Tab::MyTasks, None, (width, 1000.0), true);
-        save_in(&mut p, TRIAGE_DIR, "my-tasks-top", label);
-        drop(p);
-
-        let app = RefCell::new(None);
-        let mut p = page(&app, &f, Tab::Triage, None, (width, 1000.0), true);
-        save_in(&mut p, TRIAGE_DIR, "triage-tab", label);
-        hover_row(&mut p, BUG_TITLE);
-        p.steps(20);
-        save_in(&mut p, TRIAGE_DIR, "triage-tab-hovered", label);
-        row_node(&p, IDEA_TITLE).click_secondary();
-        p.steps(3);
-        p.harness.get_by_label("Accept into").hover();
+        let mut p = page(&app, &f, Tab::Inbox, None, (width, 1000.0), true);
+        save_in(&mut p, TRIAGE_DIR, "inbox", label);
+        p.harness.key_press(egui::Key::D);
         p.steps(6);
-        save_in(&mut p, TRIAGE_DIR, "triage-row-menu", label);
+        save_in(&mut p, TRIAGE_DIR, "inbox-dismiss", label);
         drop(p);
 
-        let mut empty = my_tasks(false, true);
-        empty[1] = (
-            "sidebar:counts",
-            json!({"myOpen": 2, "activeProjects": 3, "triage": 0}),
-        );
+        let f = inbox_fixtures(false);
         let app = RefCell::new(None);
-        let mut p = page(&app, &empty, Tab::Triage, None, (width, 1000.0), true);
-        save_in(&mut p, TRIAGE_DIR, "triage-empty", label);
+        let mut p = page(&app, &f, Tab::Inbox, None, (width, 1000.0), true);
+        save_in(&mut p, TRIAGE_DIR, "inbox-empty", label);
         drop(p);
 
         let f = task_page_fixtures(BUG, true);
@@ -757,7 +670,7 @@ fn renders() {
         let f = home_fixtures();
         let app = RefCell::new(None);
         let mut p = page(&app, &f, Tab::Home, None, (width, 1300.0), true);
-        save(&mut p, "home-triage", label);
+        save(&mut p, "team", label);
     }
 }
 
@@ -805,21 +718,20 @@ fn task_page_width_sweep() {
 }
 
 #[test]
-fn a_failed_triage_load_offers_retry_and_retry_fetches_again() {
+fn a_failed_inbox_load_offers_retry_and_retry_fetches_again() {
     let f = base(me("anmol"));
     let app = RefCell::new(None);
-    let mut p = page(&app, &f, Tab::Triage, None, (1440.0, 900.0), false);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 900.0), false);
     app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().results.insert(
-        "mytasks:mine".into(),
+        "inbox:inbox".into(),
         Err("The server did not answer.".into()),
     );
     p.steps(2);
-    assert!(p.has_part("Could not load triage. The server did not answer."));
-    assert!(!p.has_part("Refresh in the sidebar"), "no pointer at a control that is gone");
+    assert!(p.has_part("Could not load your inbox. The server did not answer."));
 
     p.button("Retry");
     let a = app.borrow();
     let net = a.as_ref().unwrap().net.as_ref().unwrap();
-    assert!(net.error("mytasks:mine").is_none(), "the failure is cleared");
-    assert!(net.is_loading("mytasks:mine"), "and the triage list is asked for again");
+    assert!(net.error("inbox:inbox").is_none(), "the failure is cleared");
+    assert!(net.is_loading("inbox:inbox"), "and the inbox is asked for again");
 }

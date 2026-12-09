@@ -358,9 +358,13 @@ const TICK_STROKE: f32 = 2.0;
 /// `caret` is for the ones that open a menu. A toggle that draws a caret is
 /// promising a popup it does not have.
 pub fn filter(ui: &mut Ui, label: &str, active: bool, caret: bool) -> Response {
+    filter_with(ui, label, active, caret, false)
+}
+
+fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool) -> Response {
     let font = egui::FontId::new(
         text::SMALL,
-        egui::FontFamily::Name(if active { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
+        egui::FontFamily::Name(if active && !quiet { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
     );
     let ink = if active { colour::TEXT() } else { colour::TEXT_2() };
     let caret_w = if caret { CARET_COL } else { 0.0 };
@@ -384,42 +388,30 @@ pub fn filter(ui: &mut Ui, label: &str, active: bool, caret: bool) -> Response {
     });
     let response = motion::operable(ui, response, radius::SM as f32);
 
-    let fill = if active {
-        colour::SURFACE_HOVER()
+    let hot = response.hovered() || response.has_focus();
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let rest = if active && !quiet { colour::SURFACE_HOVER() } else { colour::TRANSPARENT() };
+    let fill = if open {
+        colour::SURFACE_ACTIVE()
     } else {
-        motion::hover_fill(
-            ui,
-            response.id.with("fill"),
-            response.hovered(),
-            colour::SURFACE(),
-            colour::SURFACE_HOVER(),
-        )
+        motion::hover_fill(ui, response.id.with("fill"), hot, rest, colour::SURFACE_HOVER())
+    };
+    // A value's words line up with a plain value's in the same column; its fill reaches into the gap before it.
+    let (face, x) = if quiet {
+        (rect.translate(Vec2::new(-space::SM, 0.0)), rect.left())
+    } else {
+        (rect, rect.left() + space::MD)
     };
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, fill);
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(
-            1.0,
-            if active || response.hovered() {
-                colour::LINE_STRONG()
-            } else {
-                colour::LINE()
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    p.galley(
-        egui::pos2(rect.left() + space::MD, rect.center().y - galley.size().y / 2.0),
-        galley,
-        ink,
-    );
-    if caret {
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(face, radius::SM as f32, fill);
+    }
+    p.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    if caret && (!quiet || hot || open) {
         caret_at(
             p,
-            egui::pos2(rect.right() - space::SM - CARET_W / 2.0, rect.center().y),
-            if active { colour::TEXT() } else { colour::TEXT_MUTED() },
+            egui::pos2(face.right() - space::SM - CARET_W / 2.0, rect.center().y),
+            if hot || open { colour::TEXT_2() } else { colour::TEXT_FAINT() },
         );
     }
     if response.hovered() {
@@ -591,7 +583,7 @@ fn select_styled(
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| any.to_owned());
 
-    let response = filter(ui, &shown, slot.is_some() || resting_is_value, true);
+    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, resting_is_value);
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())
@@ -666,6 +658,7 @@ pub fn tag_picker(
     chosen: &mut Vec<String>,
     swatches: &[(&str, Color32)],
     default_swatch: usize,
+    quiet: bool,
 ) -> Option<NewTag> {
     let mut create = None;
     let mut drop: Option<usize> = None;
@@ -678,7 +671,7 @@ pub fn tag_picker(
             ui.spacing_mut().item_spacing = egui::vec2(space::XS, space::XS);
             // The control first: badges after it can wrap without moving the
             // popup out from under the pointer.
-            let trigger = filter(ui, add_label, false, true);
+            let trigger = filter_with(ui, add_label, false, true, quiet);
             for id in chosen.iter() {
                 if let Some(t) = options.iter().find(|t| t.id == id) {
                     if super::cards::removable_badge(ui, t.name, t.hue, t.ink) {
@@ -873,30 +866,47 @@ const ACTION_MENU_W: f32 = 220.0;
 /// same menu a right-click on the thing's row opens. The dots are painted —
 /// the text face has no ellipsis on the midline, and the icon font's is a
 /// hairline at this size.
+pub fn icon_action(ui: &mut Ui, glyph: &str, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(HEIGHT), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let response = motion::operable(ui, response, radius::SM as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
+    let p = ui.painter();
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::SM as f32, fill);
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(text::HEADING),
+        if hot { colour::TEXT() } else { colour::TEXT_2() },
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.on_hover_text(label)
+}
+
 pub fn more(ui: &mut Ui, items: impl FnOnce(&mut Ui)) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(HEIGHT), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "More actions"));
     let response = motion::operable(ui, response, radius::SM as f32);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    // `w::secondary`'s three states, so it sits beside Edit as one of a set.
-    let hot = response.hovered() || response.has_focus() || open;
+    let hot = response.hovered() || response.has_focus();
     let fill = if open || response.is_pointer_button_down_on() {
-        colour::GLASS_ACTIVE()
-    } else if hot {
-        colour::GLASS_HOVER()
+        colour::SURFACE_ACTIVE()
     } else {
-        colour::GLASS()
+        motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER())
     };
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, fill);
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(1.0, if hot { colour::EDGE_HI_HOVER() } else { colour::EDGE_MID() }),
-        egui::StrokeKind::Inside,
-    );
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::SM as f32, fill);
+    }
+    let ink = if hot || open { colour::TEXT() } else { colour::TEXT_2() };
     for dx in [-5.0, 0.0, 5.0] {
-        p.circle_filled(rect.center() + Vec2::new(dx, 0.0), 1.6, colour::TEXT());
+        p.circle_filled(rect.center() + Vec2::new(dx, 0.0), 1.6, ink);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1331,9 +1341,9 @@ pub fn clear(ui: &mut Ui) -> Response {
 ///
 /// Returns the control's response, marked changed on the frame a date is
 /// picked or cleared, so a caller that saves on change can ask `changed()`.
-pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>) -> Response {
+pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>, quiet: bool) -> Response {
     let shown = value.map(|d| d.format("%-d %b %Y").to_string());
-    let mut response = filter(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true);
+    let mut response = filter_with(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true, quiet);
 
     // Which month the popup is showing. Reset to the value (or today) each
     // time the control is opened, so it never opens on a month you paged to

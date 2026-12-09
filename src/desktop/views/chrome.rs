@@ -40,8 +40,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     };
     let mine_open = count("myOpen");
     let projects_active = count("activeProjects");
-    let triage = count("triage").max(0) as usize;
-    let waiting = count("waiting").max(0) as usize;
+    let inbox = views::inbox::counts(net);
 
     let me = net.data("__me");
     let field = |k: &str| {
@@ -59,39 +58,29 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let on_task = app.task.is_some();
     let sel = |t: Tab| app.tab == t && !on_task;
+    let in_view = |v: views::inbox::View| sel(Tab::Inbox) && views::inbox::view() == v;
+    let shown = |n: usize| if n == 0 { String::new() } else { n.to_string() };
 
-    // Triage is a row of its own only while something waits in it — or while
-    // you are on it, so emptying it does not pull the floor out from under
-    // you. An attention badge, under My Tasks.
-    let mut items = vec![
-        (shell::NavItem::new(icon::HOUSE, "Home", sel(Tab::Home)), Tab::Home),
-        (
-            shell::NavItem::new(icon::LIST_CHECKS, "My Tasks", sel(Tab::MyTasks))
-                .count(mine_open.to_string())
-                .badge(waiting),
-            Tab::MyTasks,
-        ),
-        (shell::NavItem::new(icon::LIST_BULLETS, "All Tasks", sel(Tab::AllTasks)), Tab::AllTasks),
-        (
-            shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(match views::todo::open_count() {
-                0 => String::new(),
-                n => n.to_string(),
-            }),
-            Tab::Todo,
-        ),
+    let work = vec![
+        shell::NavItem::new(icon::TRAY, "Inbox", in_view(views::inbox::View::Inbox))
+            .count(shown(inbox.inbox))
+            .badge(inbox.waiting),
+        shell::NavItem::new(icon::LIST_CHECKS, "My work", sel(Tab::MyTasks)).count(shown(mine_open.max(0) as usize)),
+        shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(shown(views::todo::open_count())),
     ];
-    if triage > 0 || app.tab == Tab::Triage {
-        items.push((shell::NavItem::new(icon::TRAY, "Triage", sel(Tab::Triage)).badge(triage), Tab::Triage));
-    }
-    items.push((
-        shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(projects_active.to_string()),
-        Tab::Projects,
-    ));
-    items.push((shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)), Tab::Agents));
-    let destinations: Vec<Tab> = items.iter().map(|(_, t)| *t).collect();
-    // Settings is not a destination here: it lives in the account menu at the
-    // sidebar's foot, where account-level things belong, and on ⌘,.
-    let groups = vec![shell::NavGroup { label: "WORKSPACE", items: items.into_iter().map(|(i, _)| i).collect() }];
+    let team = vec![
+        shell::NavItem::new(icon::USERS_THREE, "Team", sel(Tab::Home)),
+        shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
+        shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
+    ];
+    let tail = [
+        shell::NavItem::new(icon::CLOCK, "Snoozed", in_view(views::inbox::View::Snoozed)).count(shown(inbox.snoozed)),
+        shell::NavItem::new(icon::CHECK_CIRCLE, "Settled", in_view(views::inbox::View::Settled)).count(shown(inbox.settled)),
+    ];
+    let groups = vec![
+        shell::NavGroup { label: "", items: work },
+        shell::NavGroup { label: "", items: team },
+    ];
 
     let mut sign_out = false;
     // Refresh lives on ⌘R now, off the account menu.
@@ -127,7 +116,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     views::updates::check(ui.ctx(), false);
     let mut manage_workspaces = false;
 
-    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, |ui| {
+    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &tail, |ui| {
         if email.is_empty() {
             return;
         }
@@ -199,16 +188,27 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if search {
         views::palette::open(app);
     }
-    match clicked {
-        Some((0, i)) => {
-            views::agents::close();
-            app.tab = destinations[i.min(destinations.len() - 1)];
-            app.task = None;
-            if app.tab != Tab::Projects {
-                app.project = None;
-            }
+    let destination = match clicked {
+        Some((0, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
+        Some((0, 1)) => Some((Tab::MyTasks, None)),
+        Some((0, _)) => Some((Tab::Todo, None)),
+        Some((1, 0)) => Some((Tab::Home, None)),
+        Some((1, 1)) => Some((Tab::Projects, None)),
+        Some((1, _)) => Some((Tab::Agents, None)),
+        Some((_, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Snoozed))),
+        Some(_) => Some((Tab::Inbox, Some(views::inbox::View::Settled))),
+        None => None,
+    };
+    if let Some((tab, view)) = destination {
+        views::agents::close();
+        if let Some(v) = view {
+            views::inbox::open(v);
         }
-        _ => {}
+        app.tab = tab;
+        app.task = None;
+        if app.tab != Tab::Projects {
+            app.project = None;
+        }
     }
     // Settings is its own window now: opening it leaves the page as it is.
     if invite {
@@ -227,33 +227,27 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.task = Some(task);
     }
 
-    shell::content(ui, |ui| {
-        // First into the toolbar's trailing slot, which fills right to left:
-        // the bell sits at the far right of every page.
-        shell::toolbar_trailing(ui, |ui| views::notifications::bell(app, ui));
-        if app.task.is_some() {
-            views::task::ui(app, ui);
-        } else {
-            match app.tab {
-                Tab::Home => views::home::ui(app, ui),
-                Tab::MyTasks => views::mytasks::ui(app, ui),
-                Tab::AllTasks => views::mytasks::all(app, ui),
-                Tab::Triage => views::triage::page(app, ui),
-                Tab::Projects => views::board::ui(app, ui),
-                Tab::Agents => views::agents::ui(app, ui),
-                Tab::Todo => views::todo::ui(ui),
-                Tab::Settings => views::settings::ui(app, ui),
-            }
-        }
-    });
+    if app.tab == Tab::Inbox && app.task.is_none() {
+        views::inbox::ui(app, ui);
+    } else {
+        shell::content(ui, |ui| match (app.task.is_some(), app.tab) {
+            (true, _) | (_, Tab::Inbox) => views::task::ui(app, ui),
+            (_, Tab::Home) => views::home::ui(app, ui),
+            (_, Tab::MyTasks) => views::mytasks::ui(app, ui),
+            (_, Tab::Projects) => views::board::ui(app, ui),
+            (_, Tab::Agents) => views::agents::ui(app, ui),
+            (_, Tab::Todo) => views::todo::ui(ui),
+            (_, Tab::Settings) => views::settings::ui(app, ui),
+        });
+    }
 
-    views::notifications::panel(app, ui.ctx());
     views::new_task::ui(app, ui.ctx());
     views::settings::window(app, ui.ctx());
     // After every page, so a task's confirm dialog sits over whichever one
     // asked. A task deleted from its own page leaves it.
     let net = app.net.as_mut().expect("chrome runs signed in");
     let gone = views::menus::settle(ui.ctx(), net, &mut app.board.tasks);
+    views::inbox::replies(ui.ctx(), net);
     if gone.is_some() && gone == app.task {
         app.task = None;
     }

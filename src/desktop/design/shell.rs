@@ -73,6 +73,7 @@ pub fn sidebar(
     ui: &mut Ui,
     brand: &Brand<'_>,
     groups: &[NavGroup<'_>],
+    tail: &[NavItem<'_>],
     footer: impl FnOnce(&mut Ui),
 ) -> (Option<(usize, usize)>, bool, Response) {
     let mut clicked = None;
@@ -137,6 +138,14 @@ pub fn sidebar(
                     ui.cursor().top(),
                     egui::Stroke::new(1.0, colour::LINE_SOFT()),
                 );
+                if !tail.is_empty() {
+                    ui.add_space(space::SM);
+                    for (i, item) in tail.iter().enumerate().rev() {
+                        if nav_item(ui, item, narrow).clicked() {
+                            clicked = Some((groups.len(), i));
+                        }
+                    }
+                }
             });
         });
 
@@ -481,6 +490,101 @@ thread_local! {
     static WANTS_SIDE: Cell<bool> = const { Cell::new(false) };
     static TITLE_SEEN: Cell<Option<bool>> = const { Cell::new(None) };
     static ROOMY: Cell<bool> = const { Cell::new(false) };
+    static PANE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub const LIST_W: f32 = 380.0;
+const PROPS_KEY: &str = "shell:properties";
+
+pub fn split(ui: &mut Ui, list: impl FnOnce(&mut Ui), detail: impl FnOnce(&mut Ui)) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(colour::CANVAS()))
+        .show(ui, |ui| {
+            let full = ui.max_rect();
+            ROOMY.set(false);
+            let list_w = (full.width() * 0.38).clamp(300.0, LIST_W);
+            let left = full.with_max_x(full.left() + list_w);
+            let right = full.with_min_x(left.right() + 1.0);
+            ui.painter().rect_filled(left, 0.0, colour::CHROME());
+            pane(ui, left, "shell:list", space::SM, list);
+            ui.painter().vline(left.right() + 0.5, full.y_range(), egui::Stroke::new(1.0, colour::LINE_SOFT()));
+            PANE.set(true);
+            pane(ui, right, "shell:detail", space::XXL, detail);
+            PANE.set(false);
+            WANTS_SIDE.set(false);
+            TITLE_SEEN.take();
+        });
+}
+
+pub fn in_pane() -> bool {
+    PANE.get()
+}
+
+fn pane(ui: &mut Ui, rect: egui::Rect, salt: &'static str, margin: f32, body: impl FnOnce(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), size::TOOLBAR));
+    let drag = ui.interact(bar, egui::Id::new((salt, "drag")), egui::Sense::click_and_drag());
+    if drag.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    let inset = margin.max(space::LG);
+    let row = egui::Rect::from_x_y_ranges(
+        egui::Rangef::new(rect.left() + inset, rect.right() - inset),
+        bar.y_range(),
+    );
+    let trail_key = egui::Id::new((TRAIL_KEY, salt));
+    let trail_w = ctx.data(|d| d.get_temp::<f32>(trail_key)).unwrap_or(0.0);
+    let lead_right = row.right() - if trail_w > 0.0 { trail_w + space::LG } else { 0.0 };
+    let mut slot = |name: &str, r: egui::Rect, layout: Layout| {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt((salt, name)).max_rect(r).layout(layout));
+        child.spacing_mut().item_spacing.x = space::SM;
+        child
+    };
+    let lead = slot("lead", row.with_max_x(lead_right.max(row.left())), Layout::left_to_right(Align::Center));
+    let trail = slot("trail", row, Layout::right_to_left(Align::Center));
+    let outer = BAR.replace(Some(Bar { lead, trail }));
+
+    let below = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom()), rect.max);
+    let mut scroller = ui.new_child(egui::UiBuilder::new().id_salt((salt, "body")).max_rect(below).layout(Layout::top_down(Align::Min)));
+    let out = egui::ScrollArea::vertical()
+        .id_salt((salt, "scroll"))
+        .auto_shrink(false)
+        .content_margin(egui::Margin {
+            left: margin as i8,
+            right: margin as i8,
+            top: space::MD as i8,
+            bottom: space::XXL as i8,
+        })
+        .show(&mut scroller, |ui| {
+            centred(ui, body);
+            edge_scroll(ui);
+        });
+    let line = if out.state.offset.y > 0.5 { colour::LINE() } else { colour::LINE_SOFT() };
+    ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, line));
+
+    if let Some(Bar { trail, .. }) = BAR.replace(outer) {
+        let used = (row.right() - trail.min_rect().left()).max(0.0);
+        if (used - trail_w).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(trail_key, used));
+            ctx.request_discard("pane toolbar");
+        }
+    }
+}
+
+fn centred(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let avail = ui.available_width();
+    if avail > size::CONTENT_MAX {
+        let side = (avail - size::CONTENT_MAX) / 2.0;
+        ui.horizontal(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_max_width(size::CONTENT_MAX);
+                body(ui);
+            });
+        });
+    } else {
+        body(ui);
+    }
 }
 
 const SIDE_KEY: &str = "shell:side";
@@ -547,19 +651,7 @@ pub fn content(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
                     bottom: space::XXL as i8,
                 })
                 .show(&mut scroller, |ui| {
-                    let avail = ui.available_width();
-                    if avail > size::CONTENT_MAX {
-                        let side = (avail - size::CONTENT_MAX) / 2.0;
-                        ui.horizontal(|ui| {
-                            ui.add_space(side);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(size::CONTENT_MAX);
-                                body(ui);
-                            });
-                        });
-                    } else {
-                        body(ui);
-                    }
+                    centred(ui, body);
                     edge_scroll(ui);
                 });
             let line = if out.state.offset.y > 0.5 { colour::LINE() } else { colour::LINE_SOFT() };
@@ -862,6 +954,12 @@ pub fn with_rail(
     mut content: impl FnMut(&mut Ui, Part),
     rail: impl FnOnce(&mut Ui),
 ) {
+    if PANE.get() {
+        content(ui, Part::Header);
+        properties(ui, false, rail);
+        content(ui, Part::Body);
+        return;
+    }
     WANTS_SIDE.set(true);
     match SIDE.take() {
         Some(mut side) => {
@@ -884,11 +982,48 @@ pub fn with_rail(
         }
         None => {
             content(ui, Part::Header);
-            ui.add_space(space::LG);
-            rail_surface(ui, rail);
+            properties(ui, true, rail);
             content(ui, Part::Body);
         }
     }
+}
+
+fn properties(ui: &mut Ui, open_by_default: bool, rail: impl FnOnce(&mut Ui)) {
+    let key = egui::Id::new((PROPS_KEY, open_by_default));
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(open_by_default);
+    ui.add_space(space::LG);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), egui::Sense::click());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Properties");
+        info.selected = Some(open);
+        info
+    });
+    let response = super::motion::operable(ui, response, radius::SM as f32);
+    let hot = response.hovered() || response.has_focus();
+    let turn = super::motion::to(ui, key.with("turn"), open, super::motion::FAST);
+    let ink = if hot { colour::TEXT() } else { colour::TEXT_MUTED() };
+    let p = ui.painter();
+    super::glyph::caret(p, egui::pos2(rect.left() + 5.0, rect.center().y), text::BODY, turn, ink);
+    p.text(
+        egui::pos2(rect.left() + space::LG, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Properties",
+        egui::FontId::new(text::SMALL, egui::FontFamily::Name(super::theme::MEDIUM.into())),
+        ink,
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(key, !open));
+    }
+    if open {
+        ui.add_space(space::XS);
+        rail_surface(ui, rail);
+    }
+    ui.add_space(space::SM);
+    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, colour::LINE_SOFT()));
 }
 
 /// Content width at which the properties rail sits beside the content rather
@@ -897,18 +1032,13 @@ pub fn with_rail(
 const RAIL_AT: f32 = 760.0;
 
 fn rail_surface(ui: &mut Ui, rail: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::same(space::LG as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Every picker in the rail is one width, so Status, Priority, the
-            // dates and Labels line up as a column of equal controls.
-            ui.spacing_mut().interact_size.x = size::PICKER_W;
-            rail(ui);
-        });
+    ui.scope(|ui| {
+        ui.set_width(ui.available_width());
+        // Every picker in the rail is one width, so Status, Priority, the
+        // dates and Labels line up as a column of equal controls.
+        ui.spacing_mut().interact_size.x = size::PICKER_W;
+        rail(ui);
+    });
 }
 
 /// One row of the properties rail: a muted label, then the value.

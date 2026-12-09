@@ -269,6 +269,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.settings.section
     };
 
+    shell::page_title(ui, "Settings", "", |_| {});
     if let Some(picked) = sidebar(ui, section, is_admin) {
         app.settings.section = picked;
     }
@@ -564,7 +565,7 @@ fn account_section(
             if department.is_empty() {
                 w::muted(ui, "None");
             } else {
-                c::chip(ui, &sentence(department), c::discipline_tone(department), true);
+                c::discipline(ui, &sentence(department));
             }
         });
         row(ui, "Server", "", true, |ui| {

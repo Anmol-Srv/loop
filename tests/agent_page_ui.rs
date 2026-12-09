@@ -322,7 +322,7 @@ fn a_card_opens_the_page_and_back_returns() {
     let app = RefCell::new(None);
     let mut p = agents_page(&app, &f);
     assert!(p.has("Connect an agent"));
-    assert!(p.has("Files into your Triage, each task labelled Slack."), "the card says where filings land");
+    assert!(p.has("Files into your Inbox, each task labelled Slack."), "the card says where filings land");
     p.open("Hermes (Anmol's Mac)");
     assert_eq!(views::agents::opened().as_deref(), Some(HERMES));
     assert!(p.has("Last 30 days"));

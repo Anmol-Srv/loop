@@ -622,6 +622,7 @@ pub(super) fn label_picker(
     add: &str,
     all: &[Value],
     chosen: &mut Vec<String>,
+    quiet: bool,
 ) -> Option<Value> {
     let tags: Vec<viz::Tag<'_>> = all
         .iter()
@@ -638,7 +639,7 @@ pub(super) fn label_picker(
         .iter()
         .position(|(v, _)| !all.iter().any(|l| str_at(l, "colour") == *v))
         .unwrap_or(all.len() % LABEL_COLOURS.len());
-    viz::tag_picker(ui, add, &tags, chosen, &swatches, default).map(|new| {
+    viz::tag_picker(ui, add, &tags, chosen, &swatches, default, quiet).map(|new| {
         serde_json::json!({ "name": new.name, "colour": LABEL_COLOURS[new.swatch].0 })
     })
 }
@@ -892,13 +893,13 @@ fn properties_row(ui: &mut egui::Ui, draft: &mut Draft, labels: &[Value]) -> Opt
             viz::select(ui, "P2 Normal", &priorities, &mut draft.priority);
         });
         labelled(ui, "Start date", |ui| {
-            viz::date_picker(ui, "Not set", &mut draft.start);
+            viz::date_picker(ui, "Not set", &mut draft.start, false);
         });
         labelled(ui, "Target date", |ui| {
-            viz::date_picker(ui, "Not set", &mut draft.target);
+            viz::date_picker(ui, "Not set", &mut draft.target, false);
         });
         labelled(ui, "Labels", |ui| {
-            create = label_picker(ui, "Add labels", labels, &mut draft.labels);
+            create = label_picker(ui, "Add labels", labels, &mut draft.labels, false);
         });
     });
     create

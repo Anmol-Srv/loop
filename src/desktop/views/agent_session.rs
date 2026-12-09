@@ -1417,7 +1417,7 @@ pub(super) fn at_work(ui: &mut egui::Ui, net: &mut Net, me: &str) -> Option<Stri
     let rows = rows.as_array().filter(|r| !r.is_empty())?;
     let mut open = None;
     shell::section_count(ui, "Agents at work", rows.len());
-    w::card_list(ui, |ui| {
+    ui.scope(|ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         for row in rows {

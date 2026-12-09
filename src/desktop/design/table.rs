@@ -261,9 +261,6 @@ fn show_inner(
     let mut responses: Vec<(usize, egui::Response)> = Vec::with_capacity(n);
 
     egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
         .inner_margin(egui::Margin::symmetric(space::MD as i8, 0))
         .show(ui, |ui| {
             // Reserved now, painted once the header's extent is known: the
@@ -369,20 +366,13 @@ fn show_inner(
                     shapes.push(egui::Shape::hline(
                         x_range,
                         row_top,
-                        egui::Stroke::new(1.0, colour::LINE()),
+                        egui::Stroke::new(1.0, colour::LINE_SOFT()),
                     ));
                 }
                 if was == Some(i) {
-                    // The last row shares the frame's rounded bottom; a square
-                    // fill there would poke out of the corners.
-                    // Without a header the first row owns the top corners too.
-                    let top_r = if i == 0 && !header { radius::LG } else { 0 };
-                    let bottom_r = if i + 1 == n { radius::LG } else { 0 };
-                    let corners =
-                        egui::CornerRadius { nw: top_r, ne: top_r, sw: bottom_r, se: bottom_r };
                     shapes.push(egui::Shape::rect_filled(
                         egui::Rect::from_x_y_ranges(x_range, row_top..=row_top + ROW_H),
-                        corners,
+                        radius::MD,
                         colour::SURFACE_HOVER(),
                     ));
                 }
@@ -393,18 +383,11 @@ fn show_inner(
                 return;
             }
             let band_rect = egui::Rect::from_x_y_ranges(x_range, top..=top + size::CONTROL);
-            ui.painter().set(
-                band,
-                egui::Shape::rect_filled(
-                    band_rect,
-                    egui::CornerRadius { nw: radius::LG, ne: radius::LG, sw: 0, se: 0 },
-                    colour::CHROME(),
-                ),
-            );
+            ui.painter().set(band, egui::Shape::Noop);
             ui.painter().hline(
                 band_rect.x_range(),
                 band_rect.bottom(),
-                egui::Stroke::new(1.0, colour::LINE()),
+                egui::Stroke::new(1.0, colour::LINE_SOFT()),
             );
         });
 
