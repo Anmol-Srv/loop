@@ -470,7 +470,7 @@ pub fn status_label(status: &str) -> &str {
         "in_progress" => "In progress",
         "research" => "Research",
         "handoff" => "Handoff",
-        "completed" => "Completed",
+        "completed" => "Done",
         "shipped" => "Shipped",
         "blocked" => "Blocked",
         "dropped" => "Dropped",

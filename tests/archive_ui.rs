@@ -252,7 +252,7 @@ fn renders() {
         let f = fixtures(true);
         let app = RefCell::new(None);
         let mut p = page(&app, &f, Some(PROJECT), None, width, true);
-        p.harness.get_by_label("Archived").click();
+        p.harness.get_by_label("Archived 1").click();
         p.steps(3);
         save(&mut p, "project-archived", label);
         drop(p);

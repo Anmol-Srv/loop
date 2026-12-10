@@ -75,6 +75,7 @@ pub async fn create(
     record(&mut tx, actor, TargetType::Task, task.id, Op::Create, patch).await?;
 
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -241,7 +242,7 @@ async fn move_task(
     let finished = status == terminal_of(department, needs_change);
     let task: Task = sqlx::query_as(&format!(
         "UPDATE task SET status = $2, updated_at = now(),
-                manual_reason = $4,
+                manual_reason = $4, blocked_from = NULL,
                 done_at = CASE WHEN $3 THEN coalesce(done_at, now()) ELSE NULL END,
                 -- Completed or shipped ends the agent's part, whoever moved it:
                 -- the watcher stops running a task whose agent state is done.
@@ -362,6 +363,7 @@ pub async fn assign(
     record(&mut tx, actor, TargetType::Task, task.id, Op::Update, patch).await?;
 
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -840,6 +842,7 @@ pub async fn update_details(
 
     record(&mut tx, actor, TargetType::Task, id, Op::Update, patch).await?;
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -894,6 +897,9 @@ pub async fn triage(
             .await?;
     }
     tx.commit().await?;
+    if accept {
+        super::autopilot::route(state, id).await;
+    }
     get(state, id, actor.person_id).await
 }
 

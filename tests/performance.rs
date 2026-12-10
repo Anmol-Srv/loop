@@ -111,7 +111,7 @@ async fn team_capacity_counts_every_kind_of_blocker_correctly(pool: PgPool) {
     // B: a handoff is a resolved blocker even with someone waiting on it.
     let b1 = task(&pool, ph, "handoff", false, Some(b), &[]).await;
     task(&pool, ph, "open", false, None, &[b1]).await;
-    task(&pool, ph, "completed", false, Some(b), &[]).await;
+    task(&pool, ph, "handoff", false, Some(b), &[]).await;
     task(&pool, ph, "shipped", true, Some(b), &[]).await;
 
     // C: two waiters on one task is still one blocking task; a waiter that is

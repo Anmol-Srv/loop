@@ -323,7 +323,29 @@ const LINK_W: f32 = 20.0;
 /// Stages in a row joined by hairlines: past ones ticked, the current one
 /// ringed in `tone` with its name in full ink, the rest hollow and faint.
 /// `complete` ticks the current one too, in green — the end was reached.
-pub fn stepper(ui: &mut Ui, steps: &[Step], current: usize, complete: bool, tone: Color32) {
+pub fn stepper(ui: &mut Ui, key: &str, steps: &[Step], current: usize, complete: bool, tone: Color32) {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::new(("stepper", key));
+    let now = ctx.input(|i| i.time);
+    let seen = ctx.data(|d| d.get_temp::<(usize, bool, u64)>(id));
+    let pass = ctx.cumulative_pass_nr();
+    let mut moment = ctx.data(|d| d.get_temp::<(usize, bool, f64)>(id.with("moment")));
+    if let Some((was_at, was_done, last_pass)) = seen {
+        let advanced = current > was_at || (complete && !was_done);
+        if advanced && last_pass + 1 >= pass && !motion::still(&ctx) {
+            let fired = (current, complete && !was_done, now);
+            moment = Some(fired);
+            ctx.data_mut(|d| d.insert_temp(id.with("moment"), fired));
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (current, complete, pass)));
+    let age = moment.map(|(_, _, at)| (now - at) as f32).filter(|a| *a < 0.8);
+    if age.is_some() {
+        ctx.request_repaint();
+    }
+    let finishing = moment.is_some_and(|(_, done, _)| done) && age.is_some();
+    let moment_at = moment.map(|(at, _, _)| at);
+    let moment_done = moment.is_some_and(|(_, done, _)| done);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::SM;
         for (i, step) in steps.iter().enumerate() {
@@ -347,17 +369,31 @@ pub fn stepper(ui: &mut Ui, steps: &[Step], current: usize, complete: bool, tone
 
             let c = pos2(rect.left() + NODE / 2.0, rect.center().y);
             let p = ui.painter();
+            let fresh_age = age.filter(|_| moment_at == Some(i));
+            let pop = fresh_age.map_or(1.0, |a| 0.6 + 0.4 * egui::emath::easing::back_out(((a - 0.20) / 0.32).clamp(0.0, 1.0)));
             if done {
                 let (fill, mark) = if complete && i == current {
                     (colour::OK_BG(), colour::OK())
                 } else {
                     (colour::SURFACE_ACTIVE(), colour::TEXT_2())
                 };
-                p.circle_filled(c, NODE / 2.0, fill);
-                glyph::tick(p, c, NODE * 0.62, mark);
+                if let Some(a) = fresh_age.filter(|a| finishing && *a >= 0.30) {
+                    let b = motion::ease_out(((a - 0.30) / 0.45).clamp(0.0, 1.0));
+                    p.circle_stroke(c, NODE / 2.0 + (NODE * 1.6 - NODE / 2.0) * b, Stroke::new(1.5, colour::OK().gamma_multiply(0.6 * (1.0 - b))));
+                    for k in 0..8 {
+                        let angle = (k as f32) * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
+                        let spark = if k % 2 == 0 { colour::OK() } else { colour::ACCENT() };
+                        p.circle_filled(c + Vec2::angled(angle) * (NODE * (0.6 + 0.9 * b)), 1.6 * (1.0 - b), spark);
+                    }
+                }
+                p.circle_filled(c, NODE / 2.0 * pop, fill);
+                match fresh_age.filter(|_| finishing) {
+                    Some(a) => glyph::tick_partial(p, c, NODE * 0.62, mark, motion::ease_out(((a - 0.30) / 0.24).clamp(0.0, 1.0))),
+                    None => glyph::tick(p, c, NODE * 0.62, mark),
+                }
             } else if now {
-                p.circle_stroke(c, NODE / 2.0 - 0.75, Stroke::new(1.5, tone));
-                p.circle_filled(c, NODE * 0.2, tone);
+                p.circle_stroke(c, (NODE / 2.0 - 0.75) * pop, Stroke::new(1.5, tone));
+                p.circle_filled(c, NODE * 0.2 * pop, tone);
             } else {
                 p.circle_stroke(c, NODE / 2.0 - 0.5, Stroke::new(1.0, colour::LINE_STRONG()));
             }
@@ -369,7 +405,17 @@ pub fn stepper(ui: &mut Ui, steps: &[Step], current: usize, complete: bool, tone
             if i + 1 < steps.len() {
                 let (link, _) = ui.allocate_exact_size(vec2(LINK_W, NODE), Sense::hover());
                 let ink = if i < current { colour::LINE_STRONG() } else { colour::LINE() };
-                ui.painter().hline(link.x_range(), link.center().y, Stroke::new(1.0, ink));
+                let drawing = age.filter(|_| !moment_done && moment_at == Some(i + 1));
+                match drawing {
+                    Some(a) => {
+                        let reach = link.left() + link.width() * motion::ease_in_out((a / 0.30).clamp(0.0, 1.0));
+                        ui.painter().hline(link.x_range(), link.center().y, Stroke::new(1.0, colour::LINE()));
+                        ui.painter().hline(link.left()..=reach, link.center().y, Stroke::new(1.0, colour::LINE_STRONG()));
+                    }
+                    None => {
+                        ui.painter().hline(link.x_range(), link.center().y, Stroke::new(1.0, ink));
+                    }
+                }
             }
         }
     });
@@ -437,14 +483,13 @@ pub fn check(ui: &mut Ui, label: &str, ok: Option<bool>, detail: &str) -> Respon
     r
 }
 
-/// A quiet "Only you can see this", with a painted lock.
+pub const PRIVATE: &str = "Only you can see this";
+
 pub fn private_label(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XXS;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(text::CAPTION + 1.0), Sense::hover());
-        glyph::lock(ui.painter(), rect.center(), rect.width(), colour::TEXT_MUTED());
-        ui.label(RichText::new("Only you can see this").size(text::CAPTION).color(colour::TEXT_MUTED()));
-    });
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(text::CAPTION + 1.0), Sense::hover());
+    glyph::lock(ui.painter(), rect.center(), rect.width(), colour::TEXT_MUTED());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, PRIVATE));
+    response.on_hover_text(PRIVATE);
 }
 
 /// A row that opens and closes what is under it: an eased caret, a label, a

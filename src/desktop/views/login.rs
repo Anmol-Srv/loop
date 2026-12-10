@@ -45,9 +45,7 @@ pub struct State {
     tried: bool,
     /// Unauthenticated bridge, alive only for the request in flight.
     net: Option<Net>,
-    /// Signing in to an extra workspace while still signed in to another:
-    /// the screen offers a way back to it instead of trapping you here.
-    pub adding: bool,
+    pub back: Option<creds::Workspace>,
 }
 
 impl Default for State {
@@ -62,7 +60,7 @@ impl Default for State {
             error: None,
             tried: false,
             net: None,
-            adding: false,
+            back: None,
         }
     }
 }
@@ -210,9 +208,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let busy = app.login.net.as_ref().is_some_and(|n| n.is_loading("auth"));
     let first_time = app.login.mode == Mode::FirstTime;
-    // Set by the "Back to …" link while adding a workspace; acted on once the
-    // screen is drawn, since switching needs the whole app.
-    let adding = app.login.adding;
+    let back = app.login.back.clone();
     let mut back_to: Option<creds::Workspace> = None;
     let go_back = &mut back_to;
     // A face for the address once it looks like one: a quiet confirmation that
@@ -347,22 +343,18 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
                     ui.add_space(space::LG);
                     w::caption(ui, "Ask an admin for a setup code. They expire after 48 hours.");
                 }
-                // Adding a workspace from inside another: the way back, so
-                // this screen never strands you.
-                if adding {
-                    if let Some(back) = creds::active().filter(|w| w.token.is_some()) {
-                        ui.add_space(space::LG);
-                        if w::icon_button(
-                            ui,
-                            egui_phosphor::regular::ARROW_LEFT,
-                            &format!("Back to {}", back.name),
-                            w::Emphasis::Link,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            *go_back = Some(back);
-                        }
+                if let Some(back) = back {
+                    ui.add_space(space::LG);
+                    if w::icon_button(
+                        ui,
+                        egui_phosphor::regular::ARROW_LEFT,
+                        &format!("Back to {}", back.name),
+                        w::Emphasis::Link,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        *go_back = Some(back);
                     }
                 }
             });

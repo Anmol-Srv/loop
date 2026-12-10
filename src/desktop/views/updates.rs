@@ -228,17 +228,13 @@ pub(super) fn section(ui: &mut egui::Ui, email: &str) {
                 }
             }
         });
-    });
-
-    ui.add_space(space::LG);
-    super::settings::group(ui, "This Mac\u{2019}s setup", |ui| {
         let private = creds::workspaces().into_iter().any(|w| w.private);
         if private {
             super::settings::row(
                 ui,
                 "Private workspace server",
                 "Rebuilds its server from the latest release and restarts it. Its tasks and projects stay.",
-                false,
+                true,
                 |ui| {
                     if w::secondary(ui, "Update", true).clicked() {
                         let script = format!("curl -fsSL {team}/private-workspace.sh | bash -s -- '{email}'");
@@ -252,11 +248,11 @@ pub(super) fn section(ui: &mut egui::Ui, email: &str) {
         }
         let stale = super::agents::stale_skills();
         let detail = if stale.is_empty() {
-            "The skills you installed from Agents match this version of Loop.".to_owned()
+            "The skills you installed from Agents match this version of Loop. Connected agents fetch theirs from the server.".to_owned()
         } else {
             format!("Out of date: {}. Updating rewrites them in ~/.claude/skills.", stale.join(", "))
         };
-        super::settings::row(ui, "Claude Code skills", &detail, private, |ui| {
+        super::settings::row(ui, "Claude Code skills", &detail, true, |ui| {
             if !stale.is_empty() && w::secondary(ui, "Update", true).clicked() {
                 match super::agents::reinstall_skills(&stale) {
                     Ok(()) => w::toast(ui.ctx(), "Skills updated.", false),
@@ -265,6 +261,4 @@ pub(super) fn section(ui: &mut egui::Ui, email: &str) {
             }
         });
     });
-    ui.add_space(space::SM);
-    w::caption(ui, "Connected agents fetch their own skill updates from the server on their next check.");
 }

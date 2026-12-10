@@ -66,6 +66,7 @@ fn base() -> Fixtures {
         ("home", json!({"myTasks": [], "waitingOnMe": [], "team": [], "needsAttention": [],
             "projects": [{"id": CHECKOUT, "name": "Checkout redesign", "status": "active", "done": 0, "total": 1}]})),
         ("home:tasks", json!([standalone(), in_project()])),
+        ("mytasks:all", json!([standalone(), in_project()])),
         ("palette:tasks", json!([standalone(), in_project()])),
         ("palette:projects", json!([{"id": CHECKOUT, "name": "Checkout redesign", "status": "active"}])),
     ]
@@ -339,9 +340,9 @@ fn tables_show_a_dash_for_no_project() {
     drop(p);
 
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
+    let p = page(&app, &f, Tab::AllTasks, None, (1440.0, 1300.0), false);
     assert!(p.has(ALONE_TITLE));
-    assert!(p.has("\u{2014}"), "Home's Project column");
+    assert!(p.has("\u{2014}"), "All tasks' Project column");
 }
 
 #[test]

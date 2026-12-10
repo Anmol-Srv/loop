@@ -345,7 +345,9 @@ async fn call_agent_tool(
             )
             .await?,
         ),
-        "task_ask" => to_value(agent::ask(state, me, task()?, &body()?).await?),
+        "task_ask" => to_value(
+            agent::ask(state, me, task()?, &body()?, opt_str_arg(args, "recommendation").as_deref()).await?,
+        ),
         "task_attach" => to_value(
             agent::attach(
                 state,
@@ -359,7 +361,15 @@ async fn call_agent_tool(
         ),
         "task_now" => to_value(agent::now(state, me, task()?, &str_arg(args, "text")?).await?),
         "task_plan" => to_value(
-            agent::plan(state, me, task()?, &str_arg(args, "summary")?, &str_arg(args, "plan")?).await?,
+            agent::plan(
+                state,
+                me,
+                task()?,
+                &str_arg(args, "summary")?,
+                &str_arg(args, "plan")?,
+                args.get("risky").and_then(Value::as_bool).unwrap_or(false),
+            )
+            .await?,
         ),
         "workspace_set" => agent::set_workspace(
             state,

@@ -347,7 +347,7 @@ async fn triage_is_accepted_or_dismissed_and_nothing_else(pool: PgPool) {
 
     // The owner may move it out of triage to any state; nothing moves into it.
     let tracks = ok(&pool, "GET", "/api/user/tracks", &w.owner, Value::Null).await;
-    assert_eq!(tracks["eng"]["triage"], json!(["open", "in_progress", "completed", "shipped", "blocked", "dropped"]));
+    assert_eq!(tracks["eng"]["triage"], json!(["open", "in_progress", "shipped", "blocked", "dropped"]));
     assert!(
         tracks["eng"]
             .as_object()

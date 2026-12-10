@@ -59,30 +59,19 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let on_task = app.task.is_some();
     let sel = |t: Tab| app.tab == t && !on_task;
-    let in_view = |v: views::inbox::View| sel(Tab::Inbox) && views::inbox::view() == v;
     let shown = |n: usize| if n == 0 { String::new() } else { n.to_string() };
 
     let work = vec![
-        shell::NavItem::new(icon::TRAY, "Inbox", in_view(views::inbox::View::Inbox))
+        shell::NavItem::new(icon::TRAY, "Inbox", sel(Tab::Inbox))
             .count(shown(inbox.inbox))
             .badge(if inbox.waiting > 0 { inbox.inbox.max(inbox.waiting) } else { 0 }),
         shell::NavItem::new(icon::LIST_CHECKS, "My work", sel(Tab::MyTasks)).count(shown(mine_open.max(0) as usize)),
         shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(shown(views::todo::open_count())),
-    ];
-    let team = vec![
-        shell::NavItem::new(icon::USERS_THREE, "Team", sel(Tab::Home)),
         shell::NavItem::new(icon::LIST_BULLETS, "All tasks", sel(Tab::AllTasks)),
         shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
         shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
     ];
-    let tail = [
-        shell::NavItem::new(icon::CLOCK, "Snoozed", in_view(views::inbox::View::Snoozed)).count(shown(inbox.snoozed)),
-        shell::NavItem::new(icon::CHECK_CIRCLE, "Settled", in_view(views::inbox::View::Settled)).count(shown(inbox.settled)),
-    ];
-    let groups = vec![
-        shell::NavGroup { label: "", items: work },
-        shell::NavGroup { label: "", items: team },
-    ];
+    let groups = vec![shell::NavGroup { label: "", items: work }];
 
     let mut sign_out = false;
     // Refresh lives on ⌘R now, off the account menu.
@@ -113,22 +102,21 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     // back in with).
     let private_here = here.is_some_and(|w| w.private);
     let mut switch_to: Option<usize> = shortcut_workspace(ui.ctx(), spaces.len());
-    let mut add_workspace = false;
     let mut open_updates = false;
     views::updates::check(ui.ctx(), false);
     let mut manage_workspaces = false;
 
-    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &tail, |ui| {
+    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &[], |ui| {
         if email.is_empty() {
             return;
         }
         let narrow = ui.available_width() < size::SIDEBAR_W / 2.0;
-        let who = Who { name: &name, email: &email, role: &role, host: &host, server: &server };
+        let who = Who { name: &name, email: &email, role: &role, server: &server };
         let button = account_button(ui, &who, narrow, settings_open);
         viz::menu_above(&button, ACCOUNT_MENU_W, |ui| {
             // Who you are, and the two things worth a click from anywhere:
             // everything else — appearance, folders, members, workspaces —
-            // lives in the Settings window.
+            // lives in Settings.
             account_header(ui, &who);
             viz::menu_rule(ui);
             // Where an admin hands out setup codes, one click from anywhere.
@@ -147,18 +135,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     });
 
     viz::click_menu(&switcher, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(space::SM);
-            w::caption(ui, "Workspaces");
-        });
-        ui.add_space(space::XXS);
         for (i, ws) in spaces.iter().enumerate() {
             if workspace_row(ui, ws, Some(i) == current, i) && Some(i) != current {
                 switch_to = Some(i);
             }
         }
         viz::menu_rule(ui);
-        add_workspace |= viz::menu_item_with(ui, icon::PLUS, "Add workspace\u{2026}", "");
         manage_workspaces |= viz::menu_item_with(ui, icon::GEAR_SIX, "Manage workspaces\u{2026}", "");
     });
 
@@ -172,15 +154,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.switch_workspace(&ws, ui.ctx());
         return;
     }
-    if add_workspace {
-        app.add_workspace();
-        return;
-    }
     if open_updates {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Updates);
+        views::settings::open_section(app, views::settings::Section::Account);
     }
     if manage_workspaces {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Workspaces);
+        views::settings::open_section(app, views::settings::Section::Account);
     }
     if refresh {
         if let Some(n) = app.net.as_mut() {
@@ -193,14 +171,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let destination = match clicked {
         Some((0, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
         Some((0, 1)) => Some((Tab::MyTasks, None)),
-        Some((0, _)) => Some((Tab::Todo, None)),
-        Some((1, 0)) => Some((Tab::Home, None)),
-        Some((1, 1)) => Some((Tab::AllTasks, None)),
-        Some((1, 2)) => Some((Tab::Projects, None)),
-        Some((1, _)) => Some((Tab::Agents, None)),
-        Some((_, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Snoozed))),
-        Some(_) => Some((Tab::Inbox, Some(views::inbox::View::Settled))),
-        None => None,
+        Some((0, 2)) => Some((Tab::Todo, None)),
+        Some((0, 3)) => Some((Tab::AllTasks, None)),
+        Some((0, 4)) => Some((Tab::Projects, None)),
+        Some((0, _)) => Some((Tab::Agents, None)),
+        Some(_) | None => None,
     };
     if let Some((tab, view)) = destination {
         views::agents::close();
@@ -213,11 +188,10 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             app.project = None;
         }
     }
-    // Settings is its own window now: opening it leaves the page as it is.
     if invite {
-        views::settings::open_invite(&mut app.settings);
+        views::settings::open_invite(app);
     } else if open_settings {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Account);
+        views::settings::open_section(app, views::settings::Section::Appearance);
     }
 
     // Before the content, so its Enter and arrow keys are spent on the
@@ -230,29 +204,32 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.task = Some(task);
     }
     if let (Some(id), Some(net)) = (w::take_popup_undo(ui.ctx()), app.net.as_mut()) {
-        views::inbox::undo(net, id);
+        if !views::bulk::undo(ui.ctx(), net, &id) {
+            views::inbox::undo(net, id);
+        }
     }
 
     if app.tab == Tab::Inbox && app.task.is_none() {
         views::inbox::ui(app, ui);
+    } else if app.tab == Tab::Settings && app.task.is_none() {
+        views::settings::ui(app, ui);
     } else {
         shell::content(ui, |ui| match (app.task.is_some(), app.tab) {
-            (true, _) | (_, Tab::Inbox) => views::task::ui(app, ui),
+            (true, _) | (_, Tab::Inbox) | (_, Tab::Settings) => views::task::ui(app, ui),
             (_, Tab::Home) => views::home::ui(app, ui),
             (_, Tab::MyTasks) => views::mytasks::ui(app, ui),
             (_, Tab::AllTasks) => views::mytasks::all(app, ui),
             (_, Tab::Projects) => views::board::ui(app, ui),
             (_, Tab::Agents) => views::agents::ui(app, ui),
             (_, Tab::Todo) => views::todo::ui(ui),
-            (_, Tab::Settings) => views::settings::ui(app, ui),
         });
     }
 
     views::new_task::ui(app, ui.ctx());
-    views::settings::window(app, ui.ctx());
     // After every page, so a task's confirm dialog sits over whichever one
     // asked. A task deleted from its own page leaves it.
     let net = app.net.as_mut().expect("chrome runs signed in");
+    views::bulk::settle(ui.ctx(), net);
     let gone = views::menus::settle(ui.ctx(), net, &mut app.board.tasks);
     views::inbox::replies(ui.ctx(), net);
     if gone.is_some() && gone == app.task {
@@ -280,7 +257,6 @@ struct Who<'a> {
     name: &'a str,
     email: &'a str,
     role: &'a str,
-    host: &'a str,
     server: &'a str,
 }
 
@@ -339,9 +315,8 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
     avatar::paint(p, disc, who.email);
     update_dot(p, disc);
 
-    let caret_w = size::ICON_COL;
     let x = disc.right() + space::SM;
-    let room = (rect.right() - space::SM - caret_w - x).max(0.0);
+    let room = (rect.right() - space::SM - x).max(0.0);
     let name = w::truncated(
         ui,
         who.name,
@@ -349,26 +324,8 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
         colour::TEXT(),
         room,
     );
-    // The server under the name, beside the role: with a hosted and a local
-    // one both in play, a write to the wrong one is the mistake to prevent.
-    let sub = [sentence(who.role), who.host.to_owned()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{00B7} ");
-    let sub = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT(), room);
-    let top = rect.center().y - (name.size().y + sub.size().y) / 2.0;
-    let sub_y = top + name.size().y;
-    let p = ui.painter();
-    p.galley(egui::pos2(x, top), name, colour::TEXT());
-    p.galley(egui::pos2(x, sub_y), sub, colour::TEXT_FAINT());
-    p.text(
-        egui::pos2(rect.right() - space::SM - caret_w / 2.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        icon::CARET_UP_DOWN,
-        egui::FontId::proportional(text::BODY),
-        if hot || open { colour::TEXT_2() } else { colour::TEXT_FAINT() },
-    );
+    let top = rect.center().y - name.size().y / 2.0;
+    ui.painter().galley(egui::pos2(x, top), name, colour::TEXT());
     if open {
         response
     } else {
@@ -380,43 +337,15 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
 /// had to cut short.
 fn account_header(ui: &mut egui::Ui, who: &Who<'_>) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
-        ui.add_space(space::XS);
-        avatar::small(ui, who.email, size::AVATAR_MD + 4.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(who.name)
-                        .size(text::BODY)
-                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                        .color(colour::TEXT()),
-                )
+        ui.add_space(space::SM);
+        ui.add(
+            egui::Label::new(egui::RichText::new(who.email).size(text::CAPTION).color(colour::TEXT_MUTED()))
                 .truncate()
                 .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(egui::RichText::new(who.email).size(text::CAPTION).color(colour::TEXT_MUTED()))
-                    .truncate()
-                    .selectable(false),
-            );
-        });
-    });
-    ui.add_space(space::XS);
-    ui.horizontal(|ui| {
-        ui.add_space(space::XS);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("Signed in to {} \u{00B7} Loop {VERSION}", who.host))
-                    .size(text::CAPTION)
-                    .color(colour::TEXT_FAINT()),
-            )
-            .truncate()
-            .selectable(false),
         )
         .on_hover_text(who.server);
     });
-    ui.add_space(space::XS);
+    ui.add_space(space::XXS);
 }
 
 

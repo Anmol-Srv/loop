@@ -458,6 +458,14 @@ fn button_with(
 
     let hovered = enabled && (response.hovered() || response.has_focus());
     let pressed = enabled && response.is_pointer_button_down_on();
+    let press = super::motion::toward(
+        ui.ctx(),
+        response.id.with("press"),
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 0.10 } else { 0.16 },
+        super::motion::ease_out,
+    );
+    let face = rect.shrink2(rect.size() * 0.015 * press);
 
     // Every colour decided here, before a single draw call.
     let (fill, stroke, fg) = match (emphasis, enabled) {
@@ -466,7 +474,7 @@ fn button_with(
         (_, false) => (Color32::TRANSPARENT, Color32::TRANSPARENT, colour::TEXT_FAINT()),
         (Emphasis::Primary, _) => {
             let f = if pressed {
-                colour::ACCENT()
+                colour::ACCENT().lerp_to_gamma(Color32::BLACK, 0.14)
             } else if hovered {
                 colour::ACCENT_HOVER()
             } else {
@@ -504,11 +512,11 @@ fn button_with(
 
     let p = ui.painter();
     if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, radius::SM as f32, fill);
+        p.rect_filled(face, radius::SM as f32, fill);
     }
     if stroke != Color32::TRANSPARENT {
         p.rect_stroke(
-            rect,
+            face,
             radius::SM as f32,
             egui::Stroke::new(1.0, stroke),
             egui::StrokeKind::Inside,
@@ -941,8 +949,7 @@ impl Popup {
     }
 }
 
-/// (popup, shown at, id, held — seconds of hover so far).
-type Shown = Vec<(Popup, f64, u64, f64)>;
+type Shown = Vec<(Popup, f64, u64, f64, Option<f64>, Option<(f32, f64)>)>;
 
 /// Say how an action went, for a moment. The one-line form every view uses.
 pub fn toast(ctx: &egui::Context, message: impl Into<String>, failed: bool) {
@@ -956,7 +963,7 @@ pub fn popup(ctx: &egui::Context, p: Popup) {
         let id = list.iter().map(|x| x.2).max().unwrap_or(0) + 1;
         // The same words again (a double click, a retry) restart the one shown.
         list.retain(|x| x.0.title != p.title);
-        list.insert(0, (p, at, id, 0.0));
+        list.insert(0, (p, at, id, 0.0, None, None));
         list.truncate(3);
     });
     ctx.request_repaint();
@@ -987,19 +994,51 @@ fn lasts(p: &Popup) -> f64 {
 }
 
 const POPUP_W: f32 = 340.0;
+const EXIT: f64 = 0.22;
+const POPUP_ROW: f32 = 22.0;
+const POPUP_ICON: f32 = 20.0;
+
+fn popup_action_font() -> egui::FontId {
+    egui::FontId::new(text::SMALL, egui::FontFamily::Name(super::theme::SEMIBOLD.into()))
+}
+
+fn popup_action_w(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_owned(), popup_action_font(), colour::TEXT()).size().x + space::SM * 2.0
+}
+
+fn popup_action(ui: &mut Ui, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(popup_action_w(ui, label), POPUP_ROW), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let hot = response.hovered() || response.has_focus();
+    let p = ui.painter();
+    p.rect(
+        rect,
+        radius::SM,
+        if hot { colour::SURFACE_HOVER() } else { colour::TRANSPARENT() },
+        egui::Stroke::new(1.0, colour::LINE_STRONG()),
+        egui::StrokeKind::Inside,
+    );
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, label, popup_action_font(), if hot { colour::TEXT() } else { colour::TEXT_2() });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 
 /// Draw the stack. Once a frame, from the shell.
 pub fn toasts(ctx: &egui::Context) {
     let key = egui::Id::new(POPUPS);
     let now = ctx.input(|i| i.time);
-    let dt = ctx.input(|i| i.stable_dt as f64).min(0.1);
+    let dt = ctx.input(|i| i.unstable_dt as f64).min(0.25);
     let mut list: Shown = ctx.data(|d| d.get_temp::<Shown>(key)).unwrap_or_default();
-    list.retain(|(p, at, _, held)| now - at - held < lasts(p));
+    list.retain(|(p, at, _, held, closing, _)| match closing {
+        Some(c) => now - c < EXIT,
+        None => now - at - held < lasts(p),
+    });
     if list.is_empty() {
         ctx.data_mut(|d| d.remove::<Shown>(key));
         return;
     }
-    let calm = ctx.global_style().animation_time <= f32::EPSILON;
+    let calm = super::motion::still(ctx);
+    let mut moving = false;
+    let mut wake = f64::MAX;
     let mut close: Option<u64> = None;
     let mut open: Option<String> = None;
     let mut undo: Option<String> = None;
@@ -1007,13 +1046,28 @@ pub fn toasts(ctx: &egui::Context) {
     // Bottom-right, stacking upward with the newest nearest the corner: the
     // top-right belongs to the toolbar and the notifications panel.
     let mut y = space::LG;
-    for (p, at, id, held) in &list {
-        let age = (now - at) as f32;
-        let left = (lasts(p) - (now - at - held)) as f32;
-        // In over 0.2 s from the right, out over the last 0.3 s.
+    for (p, at, id, held, closing, drag) in list.iter_mut() {
+        let age = (now - *at) as f32;
+        let left = (lasts(p) - (now - *at - *held)) as f32;
         let t_in = if calm { 1.0 } else { (age / 0.2).clamp(0.0, 1.0) };
         let t_in = 1.0 - (1.0 - t_in).powi(3);
-        let alpha = t_in * if calm { 1.0 } else { (left / 0.3).clamp(0.0, 1.0) };
+        let t_out = if calm {
+            0.0
+        } else {
+            let progress = match closing {
+                Some(c) => (((now - *c) / EXIT) as f32).clamp(0.0, 1.0),
+                None => 1.0 - (left / EXIT as f32).clamp(0.0, 1.0),
+            };
+            super::motion::ease_out(progress)
+        };
+        let alpha = t_in * (1.0 - t_out);
+        let drag_id = egui::Id::new(("popup-x", *id));
+        let drag_dx = match drag {
+            Some((x, _)) => *x,
+            None => super::motion::toward(ctx, drag_id, 0.0, 0.20, super::motion::ease_out),
+        };
+        let y_now = super::motion::toward(ctx, egui::Id::new(("popup-y", *id)), y, 0.20, super::motion::ease_out);
+        let dx = (1.0 - t_in) * 28.0 + drag_dx + t_out * 28.0;
         let (accent, glyph) = match p.tone {
             PopTone::Ok => (colour::OK(), egui_phosphor::regular::CHECK),
             PopTone::Error => (colour::DANGER(), egui_phosphor::regular::WARNING),
@@ -1022,7 +1076,9 @@ pub fn toasts(ctx: &egui::Context) {
         };
         let area = egui::Area::new(egui::Id::new(("popup", *id)))
             .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-space::LG + (1.0 - t_in) * 28.0, -y))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-space::LG + dx, -y_now))
+            .movable(false)
+            .sense(if calm { Sense::hover() } else { Sense::drag() })
             .show(ctx, |ui| {
                 ui.set_opacity(alpha);
                 egui::Frame::new()
@@ -1032,15 +1088,21 @@ pub fn toasts(ctx: &egui::Context) {
                     .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(90) })
                     .inner_margin(egui::Margin::symmetric(space::MD as i8, space::SM as i8))
                     .show(ui, |ui| {
-                        ui.set_width(POPUP_W - space::MD * 2.0);
+                        let inner = POPUP_W - space::MD * 2.0;
+                        ui.set_width(inner);
+                        let actions: Vec<&str> =
+                            p.action.iter().map(|(l, _)| l.as_str()).chain(p.undo.as_ref().map(|_| "Undo")).collect();
+                        let pills_w: f32 = actions.iter().map(|l| popup_action_w(ui, l) + space::XS).sum();
+                        let actions_w = pills_w + POPUP_ROW;
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = space::SM;
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 13.0, accent.gamma_multiply(0.16));
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(text::BODY), accent);
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(POPUP_ICON, POPUP_ROW), Sense::hover());
+                            ui.painter().circle_filled(r.center(), POPUP_ICON / 2.0, accent.gamma_multiply(0.16));
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(text::SMALL), accent);
                             ui.vertical(|ui| {
-                                ui.set_width(POPUP_W - space::MD * 2.0 - 26.0 - space::SM * 2.0 - 18.0);
+                                ui.set_width(inner - POPUP_ICON - actions_w - space::SM * 2.0);
                                 ui.spacing_mut().item_spacing.y = space::XXS;
+                                ui.add_space((POPUP_ROW - text::SMALL * 1.35) / 2.0);
                                 ui.add(egui::Label::new(
                                     RichText::new(&p.title).size(text::SMALL).family(egui::FontFamily::Name(super::theme::SEMIBOLD.into())).color(colour::TEXT()),
                                 ).wrap());
@@ -1048,40 +1110,72 @@ pub fn toasts(ctx: &egui::Context) {
                                     let short: String = d.chars().take(140).collect();
                                     ui.add(egui::Label::new(RichText::new(short).size(text::CAPTION).color(colour::TEXT_MUTED())).wrap());
                                 }
-                                if let Some((label, task)) = &p.action {
-                                    if link(ui, label).clicked() {
-                                        open = Some(task.clone());
-                                        close = Some(*id);
-                                    }
+                            });
+                            ui.allocate_ui_with_layout(Vec2::new(actions_w, POPUP_ROW), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = space::XS;
+                                let (xr, x) = ui.allocate_exact_size(Vec2::splat(POPUP_ROW), Sense::click());
+                                x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
+                                let ink = if x.hovered() { colour::TEXT_2() } else { colour::TEXT_FAINT() };
+                                ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, egui_phosphor::regular::X, egui::FontId::proportional(text::CAPTION), ink);
+                                if x.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    close = Some(*id);
                                 }
                                 if let Some(token) = &p.undo {
-                                    if icon_button(ui, egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Undo", Emphasis::Link, true).clicked() {
+                                    if popup_action(ui, "Undo").clicked() {
                                         undo = Some(token.clone());
                                         close = Some(*id);
                                     }
                                 }
+                                if let Some((label, task)) = &p.action {
+                                    if popup_action(ui, label).clicked() {
+                                        open = Some(task.clone());
+                                        close = Some(*id);
+                                    }
+                                }
                             });
-                            let x = ui.add(egui::Button::new(RichText::new(egui_phosphor::regular::X).size(text::CAPTION).color(colour::TEXT_FAINT())).frame(false));
-                            x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Dismiss"));
-                            if x.clicked() {
-                                close = Some(*id);
-                            }
                         });
                     });
             });
-        if area.response.hovered() || area.response.contains_pointer() {
+        let over = area.response.hovered() || area.response.contains_pointer();
+        if over {
             hovered = Some(*id);
         }
-        y += area.response.rect.height() + space::SM;
-    }
-    // A popup under the pointer does not run out while it is being read.
-    for (_, _, id, held) in list.iter_mut() {
-        if Some(*id) == hovered {
-            *held += dt;
+        if closing.is_none() {
+            if over {
+                *held += dt;
+            }
+            if area.response.dragged() {
+                let (shown, began) = drag.unwrap_or((0.0, now));
+                let raw = if shown < 0.0 { shown * 5.0 } else { shown } + area.response.drag_delta().x;
+                let shown = raw.max(0.0) + raw.min(0.0) * 0.2;
+                super::motion::snap(ctx, drag_id, shown);
+                *drag = Some((shown, began));
+            } else if area.response.drag_stopped() {
+                if let Some((offset, began)) = *drag {
+                    let speed = offset as f64 / ((now - began) * 1000.0).max(1.0);
+                    if offset > 80.0 || speed > 0.11 {
+                        *closing = Some(now);
+                    } else {
+                        super::motion::snap(ctx, drag_id, offset);
+                        *drag = None;
+                    }
+                }
+            }
+        }
+        moving |= age < 0.2 || closing.is_some() || drag.is_some() || left < EXIT as f32;
+        wake = wake.min((lasts(p) - EXIT - (now - *at - *held)).max(0.0));
+        if closing.is_none() {
+            y += area.response.rect.height() + space::SM;
         }
     }
     if let Some(c) = close {
-        list.retain(|x| x.2 != c);
+        if calm {
+            list.retain(|x| x.2 != c);
+        } else if let Some(entry) = list.iter_mut().find(|x| x.2 == c) {
+            if entry.4.is_none() {
+                entry.4 = Some(now);
+            }
+        }
     }
     if let Some(task) = open {
         open_later(ctx, task);
@@ -1090,5 +1184,13 @@ pub fn toasts(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(POPUP_UNDO), token));
     }
     ctx.data_mut(|d| d.insert_temp(key, list));
-    ctx.request_repaint_after(std::time::Duration::from_millis(if calm { 250 } else { 16 }));
+    if calm {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    } else if moving {
+        ctx.request_repaint();
+    } else if hovered.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wake));
+    }
 }

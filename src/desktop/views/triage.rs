@@ -342,7 +342,6 @@ fn quoted(ui: &mut egui::Ui, rule: egui::Color32, add: impl FnOnce(&mut egui::Ui
 /// enough that three sit in a row of the prose column.
 const THUMB_W: f32 = 240.0;
 const THUMB_H: f32 = 180.0;
-pub(super) const THUMB: Vec2 = Vec2::new(THUMB_W, THUMB_H);
 /// The side a texture is kept at, past which it is scaled down on decode.
 const MAX_TEXTURE: u32 = 4096;
 const LIGHTBOX: &str = "source:lightbox";
@@ -359,7 +358,7 @@ pub(super) fn want(net: &mut Net, id: &str) {
 /// A file's texture, decoded once and kept in the temp store. The lookup and
 /// the load are separate statements: `load_texture` takes the context lock
 /// `data_mut` holds (see `shell::mark_texture`).
-fn texture(
+pub(super) fn texture(
     ctx: &egui::Context,
     net: &Net,
     id: &str,
@@ -597,6 +596,10 @@ pub(super) fn open_pending(ctx: &egui::Context, net: &Net) {
         Ok(path) => super::mrkdwn::open(ctx, &path.display().to_string()),
         Err(e) => w::toast(ctx, format!("Could not open {name}: {e}"), true),
     }
+}
+
+pub(super) fn open_lightbox(ctx: &egui::Context, id: &str, name: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(LIGHTBOX), (id.to_owned(), name.to_owned())));
 }
 
 /// The full image over the page, with a close button; Escape or a click

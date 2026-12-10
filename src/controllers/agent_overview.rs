@@ -177,6 +177,60 @@ pub async fn overview(state: &AppState, viewer: Uuid, id: Uuid) -> AppResult<Val
     .fetch_one(&state.db)
     .await?;
 
+    let flow: Value = sqlx::query_scalar(
+        "WITH h AS (
+           SELECT task_id, min(created_at) AS at FROM agent_event
+            WHERE agent_id = $1 AND kind = 'handed_off' AND created_at >= now() - interval '30 days'
+            GROUP BY task_id),
+         pts AS (
+           SELECT e.task_id, e.created_at AS at,
+                  CASE e.kind WHEN 'approved' THEN 'end' WHEN 'taken_back' THEN 'end' ELSE 'agent' END AS side
+             FROM agent_event e JOIN h ON h.task_id = e.task_id
+            WHERE e.agent_id = $1 AND e.created_at >= h.at
+              AND e.kind IN ('handed_off', 'answer', 'changes_requested', 'approved', 'taken_back')
+           UNION ALL
+           SELECT n.task_id, n.created_at, CASE n.kind WHEN 'question' THEN 'you' ELSE 'review' END
+             FROM note n JOIN h ON h.task_id = n.task_id
+            WHERE n.agent_id = $1 AND n.kind IN ('question', 'submission') AND n.created_at >= h.at
+           UNION ALL
+           SELECT p.task_id, p.created_at, 'you' FROM task_plan p JOIN h ON h.task_id = p.task_id
+            WHERE p.agent_id = $1 AND p.created_at >= h.at
+           UNION ALL
+           SELECT p.task_id, p.decided_at, 'agent' FROM task_plan p JOIN h ON h.task_id = p.task_id
+            WHERE p.agent_id = $1 AND p.decided_at >= h.at),
+         spans AS (
+           SELECT task_id, side, extract(epoch FROM coalesce(lead(at) OVER (PARTITION BY task_id ORDER BY at), now()) - at) AS secs
+             FROM pts),
+         per AS (
+           SELECT h.task_id, h.at, t.title,
+                  coalesce(sum(s.secs) FILTER (WHERE s.side = 'agent'), 0) AS agent,
+                  coalesce(sum(s.secs) FILTER (WHERE s.side = 'you'), 0) AS you,
+                  coalesce(sum(s.secs) FILTER (WHERE s.side = 'review'), 0) AS review,
+                  (t.done_at IS NOT NULL OR t.status = 'handoff') AS finished,
+                  (SELECT min(e.created_at) FROM agent_event e
+                    WHERE e.task_id = h.task_id AND e.agent_id = $1 AND e.kind = 'approved' AND e.created_at >= h.at) AS approved_at
+             FROM h JOIN task t ON t.id = h.task_id
+             LEFT JOIN spans s ON s.task_id = h.task_id
+            GROUP BY h.task_id, h.at, t.title, t.done_at, t.status)
+         SELECT json_build_object(
+           'outcomes', json_build_object(
+             'handed', (SELECT count(*) FROM per),
+             'finished', (SELECT count(*) FROM per WHERE finished),
+             'approved', (SELECT count(*) FROM per WHERE approved_at IS NOT NULL),
+             'firstTime', (SELECT count(*) FROM per p WHERE approved_at IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM agent_event e WHERE e.task_id = p.task_id AND e.agent_id = $1
+                    AND e.kind = 'changes_requested' AND e.created_at BETWEEN p.at AND p.approved_at)),
+             'medianAgentSecs', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY agent) FROM per),
+             'medianWaitingSecs', (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY you + review) FROM per)),
+           'timeline', coalesce((SELECT json_agg(json_build_object(
+               'taskId', task_id, 'title', title, 'agentSecs', agent, 'youSecs', you, 'reviewSecs', review,
+               'open', approved_at IS NULL AND NOT finished) ORDER BY at DESC)
+             FROM (SELECT * FROM per ORDER BY at DESC LIMIT 12) x), '[]'))",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+
     // What went back and forth, newest first. Everything the owner sees on
     // the task pages, in one stream: the agent's own notes, the owner's side
     // as the events it was sent, and what it filed.
@@ -251,6 +305,8 @@ pub async fn overview(state: &AppState, viewer: Uuid, id: Uuid) -> AppResult<Val
         "agent": agent,
         "stats": stats,
         "activity": activity,
+        "outcomes": flow["outcomes"],
+        "timeline": flow["timeline"],
         "recent": recent,
         "tasks": tasks,
         "runs": runs,

@@ -85,7 +85,7 @@ BEGIN
     (ph_lr, 'Role bucket taxonomy', 'Drop in the product-supplied taxonomy once it lands.', 'blocked', 1,
      'human', dhaval, ARRAY[t_screens], now() - interval '6 days', now() - interval '3 days'),
     (ph_lr, 'Wire the new rating fields', '', 'open', 2, 'human', chinmay, '{}', now() - interval '5 days', now() - interval '5 days'),
-    (ph_lr, 'Regression tests for the GPT path', 'Product, other subdomains and Instagram leads stay on GPT.', 'completed', 2,
+    (ph_lr, 'Regression tests for the GPT path', 'Product, other subdomains and Instagram leads stay on GPT.', 'in_progress', 2,
      'human', anmol, '{}', now() - interval '6 days', now() - interval '1 day');
   INSERT INTO task (id, phase_id, title, body, status, priority, assignee_kind, assignee_person_id, done_at, created_at, updated_at) VALUES
     (t_ship, ph_lr, 'Drop the GPT role-bucket question',
@@ -98,7 +98,7 @@ BEGIN
      'in_progress', 0, 'human', anmol, now() - interval '12 days', now() - interval '1 day');
   INSERT INTO task (id, phase_id, title, body, status, priority, assignee_kind, assignee_person_id, done_at, created_at, updated_at) VALUES
     (t_des, ph_co, 'Cart and checkout flows', 'Every step of the one-page checkout, mobile first.',
-     'completed', 1, 'human', pratik, now() - interval '9 days', now() - interval '25 days', now() - interval '9 days');
+     'shipped', 1, 'human', pratik, now() - interval '9 days', now() - interval '25 days', now() - interval '9 days');
   INSERT INTO task (phase_id, title, body, status, priority, assignee_kind, assignee_person_id, blocked_by, created_at, updated_at) VALUES
     (ph_co, 'Payment picker', 'Saved cards first, then UPI and netbanking.', 'blocked', 0,
      'human', chinmay, ARRAY[t_totals], now() - interval '11 days', now() - interval '4 days');
@@ -126,12 +126,13 @@ BEGIN
   INSERT INTO task (phase_id, title, body, status, priority, assignee_kind, assignee_person_id, manual_reason, created_at, updated_at) VALUES
     (ph_adm, 'Inventory the admin routes', '', 'completed', 3, 'human', dhaval,
      'Listed from the router by hand; no code change.', now() - interval '20 days', now() - interval '18 days');
+  UPDATE task SET needs_change = false, done_at = updated_at WHERE title = 'Inventory the admin routes';
   INSERT INTO task (phase_id, title, body, status, priority, created_at, updated_at) VALUES
     (ph_adm, 'Permission matrix doc', '', 'open', 3, now() - interval '19 days', now() - interval '19 days');
 
   -- Onboarding emails (done)
   INSERT INTO task (phase_id, title, body, status, priority, assignee_kind, assignee_person_id, done_at, created_at, updated_at) VALUES
-    (ph_onb, 'Welcome email templates', '', 'completed', 2, 'human', evana,
+    (ph_onb, 'Welcome email templates', '', 'shipped', 2, 'human', evana,
      now() - interval '14 days', now() - interval '38 days', now() - interval '14 days'),
     (ph_onb, 'Drip scheduler', 'BullMQ job, one per learner, cancelled on unsubscribe.', 'shipped', 2, 'human', dhaval,
      now() - interval '13 days', now() - interval '35 days', now() - interval '13 days'),

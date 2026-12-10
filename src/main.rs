@@ -31,6 +31,7 @@ async fn main() {
         .expect("failed to run migrations");
 
     let state = db::AppState { db: pool };
+    acp_server::controllers::autopilot::spawn(state.clone());
 
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();

@@ -15,3 +15,4 @@ pub mod folder;
 pub mod agent_overview;
 pub mod handover;
 pub mod inbox;
+pub mod autopilot;

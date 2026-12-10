@@ -484,7 +484,6 @@ fn settle_is_only_offered_once_nothing_waits_on_a_decision() {
     let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
 
     assert!(!p.has("Settle"), "an undecided filing has no Settle");
-    assert!(p.has("J K to move \u{00B7} A accept \u{00B7} D dismiss \u{00B7} S snooze \u{00B7} Enter opens"));
     assert!(p.has("Accept") && p.has("Snooze"));
     p.harness.key_press(egui::Key::E);
     p.steps(3);
@@ -494,7 +493,6 @@ fn settle_is_only_offered_once_nothing_waits_on_a_decision() {
     p.harness.key_press(egui::Key::J);
     p.steps(3);
     assert!(p.has("Settle"), "a row that only informs can be settled");
-    assert!(p.has("J K to move \u{00B7} E settle \u{00B7} S snooze \u{00B7} Enter opens"));
     p.harness.key_press(egui::Key::E);
     assert!(p.shows("Settled."));
 }
@@ -711,8 +709,7 @@ fn team_leaves_filings_to_the_inbox() {
     let p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
     assert!(p.has("Team"));
     assert!(!p.has_part("accept or dismiss"), "no filings in Needs attention");
-    assert!(!p.has(BUG_TITLE), "nor in the table");
-    assert!(p.has("Rate leads by role bucket"));
+    assert!(!p.has(BUG_TITLE));
 }
 
 // -------------------------------------------------------------------- renders
@@ -859,4 +856,24 @@ fn a_failed_inbox_load_offers_retry_and_retry_fetches_again() {
     let net = a.as_ref().unwrap().net.as_ref().unwrap();
     assert!(net.error("inbox:inbox").is_none(), "the failure is cleared");
     assert!(net.is_loading("inbox:inbox"), "and the inbox is asked for again");
+}
+
+#[test]
+fn the_team_sits_pinned_atop_the_inbox_with_what_autopilot_did() {
+    let mut f = inbox_fixtures(true);
+    for (key, mut value) in home_fixtures().into_iter().filter(|(k, _)| k.starts_with("home")) {
+        if key == "home" {
+            value["autopilot"] = json!({"accepted": 0, "plans": 2, "answered": 0, "shipped": 1, "blocked": 0, "archived": 0});
+        }
+        f.push((key, value));
+    }
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
+    p.harness.get_by_label_contains("Autopilot handled 3 in the last day").click();
+    p.steps(3);
+    assert!(p.has("Autopilot, last 24 hours: 2 plans approved, 1 task shipped"));
+    assert!(tab(&p) == Tab::Inbox && p.open().1.is_none(), "the summary opens beside the list");
+    p.harness.key_press(egui::Key::J);
+    p.steps(2);
+    assert!(p.has("Accept"), "J steps down to the first filing");
 }

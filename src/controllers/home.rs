@@ -42,6 +42,7 @@ pub struct Home {
     /// Questions and submissions from my agents, on tasks assigned to me,
     /// and (`kind: "triage"`) tasks an intake agent filed for me.
     pub needs_attention: Vec<agent::Attention>,
+    pub autopilot: super::autopilot::Today,
 }
 
 /// Everyone's load, in one grouped query.
@@ -72,7 +73,7 @@ pub async fn team_capacity(state: &AppState) -> AppResult<Vec<Capacity>> {
                 count(t.id) FILTER (
                   WHERE t.status IN ('open', 'in_progress', 'blocked')
                 ) AS open,
-                count(t.id) FILTER (WHERE t.status IN ('handoff', 'completed')
+                count(t.id) FILTER (WHERE t.status = 'handoff'
                                       AND t.done_at IS NULL) AS review,
                 count(t.id) FILTER (
                   WHERE t.status NOT IN {resolved}
@@ -138,6 +139,7 @@ pub async fn home(state: &AppState, person_id: Uuid) -> AppResult<Home> {
     let projects = project::progress(state, None).await?;
     let team = team_capacity(state).await?;
     let needs_attention = agent::needs_attention(state, person_id).await?;
+    let autopilot = super::autopilot::today(&state.db).await?;
 
     Ok(Home {
         my_tasks,
@@ -145,5 +147,6 @@ pub async fn home(state: &AppState, person_id: Uuid) -> AppResult<Home> {
         projects,
         team,
         needs_attention,
+        autopilot,
     })
 }

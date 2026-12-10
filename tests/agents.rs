@@ -313,7 +313,7 @@ async fn ack_update_ask_note_attach_act_as_the_assignee(pool: PgPool) {
 
     // Finishing moves are submissions.
     let r = send(&pool, "POST", &format!("/api/agent/tasks/{t}/update"), &token,
-        json!({ "body": "done", "status": "completed" })).await;
+        json!({ "body": "done", "status": "shipped" })).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.message().contains("submit"), "{}", r.message());
 
@@ -377,19 +377,19 @@ async fn submit_checks_the_move_and_its_evidence_now(pool: PgPool) {
         }
     };
 
-    let r = submit("completed", None).await;
+    let r = submit("shipped", None).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.message().contains("PR or commit"), "{}", r.message());
-    let r = submit("shipped", None).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "shipped only from completed");
+    let r = submit("completed", None).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "the old word for finishing asks the same evidence");
     let r = submit("handoff", None).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "not a finishing move on this track");
 
     send(&pool, "POST", &format!("/api/agent/tasks/{t}/attach"), &token,
         json!({ "kind": "commit", "url": "3f9a2c1" })).await;
-    let r = submit("completed", None).await;
+    let r = submit("shipped", None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert_eq!(r.data()["reviewTarget"], "completed");
+    assert_eq!(r.data()["reviewTarget"], "shipped");
     assert_eq!(r.data()["delegate"]["state"], "in_review");
     assert_eq!(r.data()["status"], "in_progress", "nothing moves until the owner approves");
     let home = send(&pool, "GET", "/api/user/home", &owner, Value::Null).await.data();
@@ -407,10 +407,10 @@ async fn submit_checks_the_move_and_its_evidence_now(pool: PgPool) {
     assert_eq!((kind.as_str(), payload["body"].as_str()), ("changes_requested", Some("Add the refund path")));
 
     // Approved: the move applies through the normal path.
-    submit("completed", None).await;
+    submit("shipped", None).await;
     let r = send(&pool, "POST", &format!("/api/user/tasks/{t}/review"), &owner, json!({ "decision": "approve" })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert_eq!(r.data()["status"], "completed");
+    assert_eq!(r.data()["status"], "shipped");
     assert_eq!(r.data()["delegate"]["state"], "done");
     assert!(events(&pool, &token).await.iter().any(|(k, _)| k == "approved"));
 
@@ -453,7 +453,7 @@ async fn a_pending_plan_or_submission_waits_for_the_owner(pool: PgPool) {
     refused(pool.clone(), token.clone()).await;
     let r = send(&pool, "POST", &format!("/api/user/tasks/{t}/review"), &owner, json!({ "decision": "approve" })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert_eq!(r.data()["status"], "completed");
+    assert_eq!(r.data()["status"], "shipped");
 }
 
 #[sqlx::test]
@@ -544,7 +544,7 @@ async fn reassigning_the_task_takes_it_back_from_the_agent(pool: PgPool) {
 async fn task_context_carries_the_related_work(pool: PgPool) {
     let (owner, t, token, _) = working(&pool, "frontend", "open").await;
     let (_, backend) = person(&pool, "dhaval@airtribe.live", "backend").await;
-    let api = task(&pool, "completed", backend).await;
+    let api = task(&pool, "shipped", backend).await;
     sqlx::query("INSERT INTO artifact (parent_type, parent_id, kind, url) VALUES ('task', $1, 'pr', 'https://github.com/a/b/pull/9')")
         .bind(api).execute(&pool).await.unwrap();
     send(&pool, "PATCH", &format!("/api/user/tasks/{t}/blockers"), &owner, json!({ "blockedBy": [api] })).await;

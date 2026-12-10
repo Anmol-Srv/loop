@@ -290,7 +290,7 @@ fn repositories_show_my_folder_as_private() {
     assert!(p.harness.query_by_label_contains("github.com:airtribe/payments-api").is_some());
     let field = p.harness.get_by_label("Folder for API on my Mac");
     assert_eq!(field.accesskit_node().value().as_deref(), Some(MY_PATH));
-    assert_eq!(p.harness.query_all_by_label("Only you see this").count(), 2);
+    assert_eq!(p.harness.query_all_by_label("Only you can see this").count(), 2);
 
     // A relative folder is refused before it is sent.
     p.harness.get_by_label("Folder for Web on my Mac").focus();
