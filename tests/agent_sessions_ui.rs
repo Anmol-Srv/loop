@@ -482,7 +482,7 @@ fn question_takes_an_answer() {
     let f = task_fixtures("needs_input", true);
     let app = RefCell::new(None);
     let mut p = task_page(&app, &f);
-    assert!(p.has("asked"));
+    assert!(p.has("Hermes asked"));
     assert!(p.disabled("Send answer"));
     p.type_into("Answer Hermes", "Mark them unrated.");
     p.harness.get_by_label("Send answer").click();
