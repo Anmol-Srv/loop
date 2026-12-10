@@ -54,6 +54,14 @@ const SKILLS: [(&str, &str, &str); 1] = [(
     include_str!("../../../agent-kit/loop-agents/SKILL.md"),
 )];
 
+fn current_skill_version() -> &'static str {
+    include_str!("../../../agent-kit/airtribe-agent/SKILL.md")
+        .lines()
+        .find_map(|l| l.strip_prefix("version:"))
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
 /// How often the last step asks whether the agent has said hello.
 const HELLO_POLL: Duration = Duration::from_secs(2);
 
@@ -130,8 +138,8 @@ pub(super) fn role_chips(ui: &mut egui::Ui, a: &Value) {
             .on_hover_text("Takes the tasks you hand off and reports back on them.");
     }
     if has(a, Role::Intake) {
-        c::chip(ui, "Files tasks", c::Tone::Info, false)
-            .on_hover_text("Creates tasks for you from what it reads; they land in your Triage.");
+        c::chip(ui, "Files tasks", c::Tone::Neutral, false)
+            .on_hover_text("Creates tasks for you from what it reads; they land in your Inbox.");
     }
 }
 
@@ -412,7 +420,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, local: &mut Local) {
         "Agents",
         "Programs on your own machine that take the tasks you hand them.",
         |ui| {
-            if !live.is_empty() && w::primary(ui, "Connect an agent", true).clicked() {
+            if !live.is_empty() && w::icon_button(ui, egui_phosphor::regular::PLUS, "Connect an agent", w::Emphasis::Primary, true).clicked() {
                 connect = true;
             }
             if !live.is_empty() {
@@ -451,9 +459,6 @@ fn render(app: &mut App, ui: &mut egui::Ui, local: &mut Local) {
     } else {
         act = grid(ui, &live);
     }
-
-    ui.add_space(space::XL);
-    skills_section(ui);
 
     if !revoked.is_empty() {
         ui.add_space(space::XL);
@@ -563,7 +568,7 @@ fn empty_state(ui: &mut egui::Ui, seed: &str) -> bool {
                 .color(colour::TEXT_MUTED()),
             );
             ui.add_space(space::LG);
-            clicked = w::primary(ui, "Connect an agent", true).clicked();
+            clicked = w::icon_button(ui, egui_phosphor::regular::PLUS, "Connect an agent", w::Emphasis::Primary, true).clicked();
         });
         ui.add_space(space::XL);
     });
@@ -646,6 +651,12 @@ fn setup_guide(ui: &mut egui::Ui, seed: &str) {
         ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
         ui.add_space(space::SM);
 
+        skills_section(ui);
+        ui.add_space(space::LG);
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
+        ui.add_space(space::SM);
+
         w::caption(ui, "What the globe means");
         ui.add_space(space::XS);
         guide_legend(ui, seed);
@@ -656,34 +667,31 @@ fn setup_guide(ui: &mut egui::Ui, seed: &str) {
 fn skills_section(ui: &mut egui::Ui) {
     w::caption(ui, "Skills");
     ui.add_space(space::XS);
-    w::card_list(ui, |ui| {
-        ui.set_width(ui.available_width());
+    {
         for (name, about, body) in SKILLS {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if w::secondary(ui, "Install for Claude Code", true).clicked() {
+                    match install_skill(name, body) {
+                        Ok(path) => w::toast(ui.ctx(), format!("Installed to {path}."), false),
+                        Err(e) => w::toast(ui.ctx(), format!("Could not install: {e}"), true),
+                    }
+                }
+                if w::ghost(ui, "Copy skill").clicked() {
+                    ui.ctx().copy_text(body.to_owned());
+                    w::toast(ui.ctx(), "Copied.", false);
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.label(
                         RichText::new(name)
                             .size(text::SMALL)
                             .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
                             .color(colour::TEXT()),
                     );
-                    ui.label(RichText::new(about).size(text::SMALL).color(colour::TEXT_MUTED()));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if w::secondary(ui, "Install for Claude Code", true).clicked() {
-                        match install_skill(name, body) {
-                            Ok(path) => w::toast(ui.ctx(), format!("Installed to {path}."), false),
-                            Err(e) => w::toast(ui.ctx(), format!("Could not install: {e}"), true),
-                        }
-                    }
-                    if w::ghost(ui, "Copy").clicked() {
-                        ui.ctx().copy_text(body.to_owned());
-                        w::toast(ui.ctx(), "Copied.", false);
-                    }
+                    ui.add(egui::Label::new(RichText::new(about).size(text::SMALL).color(colour::TEXT_MUTED())).wrap());
                 });
             });
         }
-    });
+    }
 }
 
 /// Skills installed on this Mac that differ from the copy in this build.
@@ -799,14 +807,10 @@ fn skeleton_cards(ui: &mut egui::Ui) {
     });
 }
 
+const CARD_MIN: f32 = 360.0;
+
 fn per_row(width: f32) -> usize {
-    if width >= 900.0 {
-        3
-    } else if width >= 560.0 {
-        2
-    } else {
-        1
-    }
+    ((width + space::MD) / (CARD_MIN + space::MD)).floor().clamp(1.0, 3.0) as usize
 }
 
 /// The cards, a few to a row, each row one height: a row of cards of four
@@ -967,7 +971,7 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                     w::caption(ui, "No task right now");
                     ui.label(RichText::new("Hand it one from the task\u{2019}s page.").size(text::SMALL).color(colour::TEXT_MUTED()));
                 } else {
-                    w::caption(ui, "Files tasks; it doesn\u{2019}t take hand-offs");
+                    w::caption(ui, "Doesn\u{2019}t take hand-offs");
                 }
 
                 if intake {
@@ -980,8 +984,10 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                     .and_then(Value::as_array)
                     .map(|d| d.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())
                     .unwrap_or_default();
-                let setup = a.get("setup").filter(|s| s.is_object());
-                if !days.is_empty() || setup.is_some() {
+                let warning = has(a, Role::Work)
+                    .then(|| a.get("setup").filter(|s| s.is_object()).and_then(setup_warning))
+                    .flatten();
+                if !days.is_empty() || warning.is_some() {
                     ui.add_space(space::XS);
                     let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                     ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, colour::LINE()));
@@ -994,8 +1000,8 @@ fn card(ui: &mut egui::Ui, a: &Value, floor: f32) -> (f32, Option<CardAct>) {
                         });
                     });
                 }
-                if let Some(s) = setup {
-                    setup_checks(ui, s, true);
+                if let Some(warning) = warning {
+                    ui.add(egui::Label::new(RichText::new(warning).size(text::SMALL).color(colour::WARN())).wrap());
                 }
             })
             .response
@@ -1051,7 +1057,24 @@ fn intake_stats(ui: &mut egui::Ui, a: &Value) {
             );
         }
     });
-    w::caption(ui, "Files into your Triage, each task labelled Slack.");
+    w::caption(ui, "Files into your Inbox, each task labelled Slack.");
+}
+
+fn setup_warning(setup: &Value) -> Option<String> {
+    let flag = |k: &str| setup.get(k).and_then(Value::as_bool);
+    let current = current_skill_version();
+    let mut problems = Vec::new();
+    let behind = |v: &str| !current.is_empty() && v.trim_start_matches('v') != current;
+    if setup.get("skill").and_then(Value::as_str).is_some_and(behind) {
+        problems.push("Skill out of date");
+    }
+    if flag("mcp") == Some(false) {
+        problems.push("MCP not registered");
+    }
+    if flag("watcher") == Some(false) {
+        problems.push("Watcher not running");
+    }
+    (!problems.is_empty()).then(|| problems.join(" \u{00B7} "))
 }
 
 /// The three things a good setup reports, as ticks, crosses and dashes.
@@ -1152,12 +1175,8 @@ fn settle(ctx: &egui::Context, net: &mut Net, local: &mut Local) {
     local.refresh_page = true;
     if pending == Pending::Revoke {
         // Revoking takes back every task the agent held.
-        net.invalidate_prefix("task:");
-        net.invalidate_prefix("board:");
-        net.invalidate_prefix("mytasks");
-        net.invalidate("home");
-        net.invalidate(super::agent_session::ACTIVE_KEY);
-        net.invalidate(super::chrome::COUNTS);
+        super::board::after_archive(net);
+        net.refresh(super::agent_session::ACTIVE_KEY);
     }
 }
 
@@ -1168,8 +1187,8 @@ pub(super) fn dialog(
     width: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> egui::ModalResponse<()> {
-    egui::Modal::new(egui::Id::new(id))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .backdrop_color(egui::Color32::TRANSPARENT)
         .frame(
             egui::Frame::new()
                 .fill(colour::SURFACE())
@@ -1180,7 +1199,11 @@ pub(super) fn dialog(
         .show(ctx, |ui| {
             ui.set_width(width);
             add(ui);
-        })
+        });
+    let t = crate::desktop::design::motion::grow(ctx, modal.response.layer_id, ctx.content_rect().center(), 0.96, 0.20);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new((id, "scrim"))))
+        .rect_filled(ctx.content_rect(), 0.0, colour::CANVAS().gamma_multiply(0.7 * t));
+    modal
 }
 
 pub(super) fn heading(ui: &mut egui::Ui, s: &str) {
@@ -1207,7 +1230,7 @@ fn connect_steps(at: usize, done: bool) -> impl FnOnce(&mut egui::Ui) {
             label: l.into(),
             when: None,
         });
-        face::stepper(ui, &steps, at, done, colour::INFO());
+        face::stepper(ui, "agents:connect", &steps, at, done, colour::INFO());
     }
 }
 
@@ -1306,7 +1329,7 @@ fn connect_dialog(
             w::switch(
                 ui,
                 "Creates tasks for me",
-                "It files what it reads \u{2014} a Slack thread, say \u{2014} as tasks in your Triage, for you to accept or dismiss.",
+                "It files what it reads \u{2014} a Slack thread, say \u{2014} as tasks in your Inbox, for you to accept or dismiss.",
                 &mut draft.intake,
             );
             let no_role = !draft.work && !draft.intake;
@@ -1711,7 +1734,7 @@ fn confirm_dialog(ctx: &egui::Context, net: &mut Net, local: &mut Local) {
     };
     let mut go = false;
     let mut close = false;
-    let modal = dialog(ctx, "agents:confirm", DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "agents:confirm", DIALOG_W * 0.8, |ui| {
         if ask.revoke {
             heading(ui, &format!("Revoke {}?", ask.name));
             ui.add_space(space::XS);
@@ -1765,7 +1788,19 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{per_row, valid_handle};
+    use super::{per_row, setup_warning, valid_handle};
+    use serde_json::json;
+
+    #[test]
+    fn setup_warns_only_on_what_is_wrong() {
+        let current = super::current_skill_version();
+        assert_eq!(setup_warning(&json!({"skill": current, "mcp": true, "watcher": true})), None);
+        assert_eq!(setup_warning(&json!({"mcp": true})), None);
+        assert_eq!(
+            setup_warning(&json!({"skill": "0.1.0", "mcp": false, "watcher": false})).as_deref(),
+            Some("Skill out of date \u{00B7} MCP not registered \u{00B7} Watcher not running")
+        );
+    }
 
     #[test]
     fn handles() {
@@ -1779,8 +1814,8 @@ mod tests {
 
     #[test]
     fn cards_per_row() {
-        assert_eq!(per_row(1000.0), 3);
-        assert_eq!(per_row(700.0), 2);
-        assert_eq!(per_row(400.0), 1);
+        assert_eq!(per_row(1300.0), 3);
+        assert_eq!(per_row(900.0), 2);
+        assert_eq!(per_row(660.0), 1);
     }
 }

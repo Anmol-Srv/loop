@@ -1,12 +1,15 @@
 pub mod agent_session;
 pub mod agents;
+pub mod autopilot;
 pub mod agent_page;
 pub mod board;
+pub mod bulk;
 pub mod projects;
 pub mod chrome;
 pub mod login;
 pub mod task;
 pub mod home;
+pub mod inbox;
 pub mod mytasks;
 pub mod new_task;
 pub mod palette;

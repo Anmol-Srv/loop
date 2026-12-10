@@ -26,7 +26,7 @@ use super::task::{ago, day_label, exact};
 use crate::desktop::design::agent::{self as face, Presence};
 use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
-    cards as c, colour, pad, radius, shell, space, status_label, text, theme, viz, widgets as w,
+    cards as c, colour, pad, radius, shell, size, space, status_label, text, theme, viz, widgets as w,
 };
 use crate::desktop::net::Net;
 
@@ -422,7 +422,7 @@ fn rail(ui: &mut egui::Ui, a: &Value, owned: bool) -> Option<CardAsk> {
         ui.add_space(space::MD);
         w::caption(
             ui,
-            "Files what it reads into your Triage, each task labelled Slack.",
+            "Files what it reads into your Inbox, each task labelled Slack.",
         );
     }
     ask
@@ -491,12 +491,18 @@ fn body(
         .and_then(|t| t.get("recent"))
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let mut ask = None;
+    let mut picked = None;
 
+    let outcomes = o.get("outcomes").cloned().unwrap_or(Value::Null);
+    let worker = !intake || outcomes.get("handed").and_then(Value::as_i64).unwrap_or(0) > 0;
     ui.add_space(space::XL);
-    figures(ui, &stats, intake);
+    figures(ui, &stats, &outcomes, intake);
     ui.add_space(space::MD);
-    chart(ui, arr("activity"));
+    if worker {
+        picked = timeline(ui, arr("timeline"), short).map(Ask::Task);
+    } else {
+        chart(ui, arr("activity"));
+    }
 
     ui.add_space(space::XL);
     let n = |k: &str| arr(k).len();
@@ -510,13 +516,14 @@ fn body(
     if let Some(i) = c::tabs(ui, &refs, *tab) {
         *tab = i;
     }
+    let mut ask = None;
     match *tab {
         1 => ask = tasks(ui, active, recent_tasks, short),
         2 => runs(ui, arr("runs"), intake, short),
         3 => ask = logs(ui, arr("logs"), short),
         _ => ask = activity(ui, arr("recent"), owned, seed, short),
     }
-    ask
+    ask.or(picked)
 }
 
 fn count_label(label: &str, n: usize) -> String {
@@ -545,49 +552,45 @@ fn skeleton(ui: &mut egui::Ui) {
 /// A row of figures in one band, divided by hairlines — facts to read in a
 /// line, not tiles to admire. Which figures depends on what the agent does:
 /// work handed to it, filing for its owner, or both.
-fn figures(ui: &mut egui::Ui, s: &Value, intake: bool) {
+fn figures(ui: &mut egui::Ui, s: &Value, out: &Value, intake: bool) {
     let n = |k: &str| s.get(k).and_then(Value::as_i64).unwrap_or(0);
-    let worker = n("tasksHandled") > 0 || !intake;
+    let o = |k: &str| out.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let worker = o("handed") > 0 || !intake;
     let filer = intake || n("filed") > 0;
     let mut cells: Vec<(String, &str, &str)> = Vec::new();
     if worker {
+        let of = |part: &str, whole: &str| {
+            if o(whole) == 0 { "\u{2014}".to_owned() } else { format!("{} of {}", o(part), o(whole)) }
+        };
+        let median = |k: &str| {
+            out.get(k).and_then(Value::as_f64).filter(|_| o("handed") > 0).map_or_else(|| "\u{2014}".to_owned(), |secs| minutes(secs / 60.0))
+        };
         cells.push((
-            n("tasksHandled").to_string(),
-            "Handed to it",
-            "Tasks ever handed to it.",
+            of("finished", "handed"),
+            "Finished of handed over",
+            "Of the tasks handed to it in the last 30 days, how many reached their finish.",
         ));
         cells.push((
-            n("tasksDone").to_string(),
-            "Approved",
-            "Tasks you approved after its report.",
+            of("firstTime", "approved"),
+            "Approved first time",
+            "Reports you approved without asking for changes, last 30 days.",
         ));
         cells.push((
-            n("inReviewNow").to_string(),
-            "In review",
-            "Reports waiting on your review now.",
+            median("medianAgentSecs"),
+            "With the agent, median",
+            "How long a task spent with it working, last 30 days.",
         ));
-        if !filer {
-            cells.push((
-                n("questionsAsked").to_string(),
-                "Questions",
-                "Questions it asked you.",
-            ));
-        }
-        let ack = s
-            .get("medianAckMinutes")
-            .and_then(Value::as_f64)
-            .map_or_else(|| "\u{2014}".to_owned(), minutes);
         cells.push((
-            ack,
-            "First reply",
-            "Median time from hand-off to its first update or log line.",
+            median("medianWaitingSecs"),
+            "Waiting on you, median",
+            "How long a task waited on your answers, plan approvals and reviews, last 30 days.",
         ));
     }
     if filer {
         cells.push((
             n("filed").to_string(),
             "Filed",
-            "Tasks it filed into your Triage.",
+            "Tasks it filed into your Inbox.",
         ));
         if !worker {
             cells.push((
@@ -683,6 +686,99 @@ fn minutes(m: f64) -> String {
     } else {
         format!("{}d", trim(m / 1440.0))
     }
+}
+
+const TIMELINE: [(&str, &str); 3] = [("agentSecs", "Agent working"), ("youSecs", "Waiting on you"), ("reviewSecs", "In your review")];
+const TIMELINE_TITLE_W: f32 = 220.0;
+const TIMELINE_TOTAL_W: f32 = 52.0;
+const TIMELINE_BAR_H: f32 = 8.0;
+
+fn timeline_ink(i: usize) -> egui::Color32 {
+    match i {
+        0 => colour::AGENT(),
+        1 => colour::ASK(),
+        _ => colour::INFO(),
+    }
+}
+
+fn timeline(ui: &mut egui::Ui, rows: &[Value], short: &str) -> Option<String> {
+    let secs = |r: &Value, k: &str| r.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+    let total = |r: &Value| TIMELINE.iter().map(|(k, _)| secs(r, k)).sum::<f64>();
+    let longest = rows.iter().map(total).fold(1.0, f64::max);
+    let mut open = None;
+    c::surface(ui, false, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Last 30 days, per task")
+                    .size(text::SMALL)
+                    .family(egui::FontFamily::Name(theme::MEDIUM.into()))
+                    .color(colour::TEXT_MUTED()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                for (i, (_, label)) in TIMELINE.iter().enumerate().rev() {
+                    if i < TIMELINE.len() - 1 {
+                        ui.add_space(space::MD);
+                    }
+                    ui.label(RichText::new(*label).size(text::SMALL).color(colour::TEXT_MUTED()));
+                    let (sw, _) = ui.allocate_exact_size(egui::Vec2::splat(text::SMALL), egui::Sense::hover());
+                    ui.painter().rect_filled(egui::Rect::from_center_size(sw.center(), egui::Vec2::splat(8.0)), 2.0, timeline_ink(i));
+                }
+            });
+        });
+        ui.add_space(space::SM);
+        if rows.is_empty() {
+            w::caption(ui, &format!("Nothing handed to {short} in the last 30 days."));
+            return;
+        }
+        for r in rows {
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), size::ROW), egui::Sense::click());
+            let mut parts: Vec<String> = TIMELINE
+                .iter()
+                .map(|(k, label)| format!("{label} {}", minutes(secs(r, k) / 60.0)))
+                .collect();
+            if r.get("open").and_then(Value::as_bool).unwrap_or(false) {
+                parts.push("still open".to_owned());
+            }
+            let title = str_of(r, "title").unwrap_or_default();
+            let spoken = format!("{title}: {}", parts.join(", "));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &spoken));
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(parts.join(" \u{00B7} "));
+            let p = ui.painter();
+            if response.hovered() {
+                p.rect_filled(rect.expand2(vec2(space::SM, 0.0)), radius::MD, colour::SURFACE_HOVER());
+            }
+            let title_g = w::truncated(ui, title, egui::FontId::proportional(text::SMALL), colour::TEXT_2(), TIMELINE_TITLE_W - space::MD);
+            p.galley(pos2(rect.left(), rect.center().y - title_g.size().y / 2.0), title_g, colour::TEXT_2());
+            let bar_left = rect.left() + TIMELINE_TITLE_W;
+            let bar_w = (rect.width() - TIMELINE_TITLE_W - TIMELINE_TOTAL_W - space::MD).max(1.0);
+            let mut x = bar_left;
+            for (i, (k, _)) in TIMELINE.iter().enumerate() {
+                let w = (secs(r, k) / longest) as f32 * bar_w;
+                if w <= 0.0 {
+                    continue;
+                }
+                let seg = egui::Rect::from_min_size(pos2(x, rect.center().y - TIMELINE_BAR_H / 2.0), vec2(w.max(2.0), TIMELINE_BAR_H));
+                p.rect_filled(seg, 2.0, timeline_ink(i));
+                x += w.max(2.0) + 1.0;
+            }
+            if r.get("open").and_then(Value::as_bool).unwrap_or(false) {
+                p.circle_stroke(pos2(x + space::XS, rect.center().y), 2.5, egui::Stroke::new(1.0, colour::TEXT_MUTED()));
+            }
+            p.text(
+                pos2(rect.right(), rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                minutes(total(r) / 60.0),
+                egui::FontId::proportional(text::SMALL),
+                colour::TEXT_MUTED(),
+            );
+            if response.clicked() {
+                open = str_of(r, "taskId").map(str::to_owned);
+            }
+        }
+    });
+    open
 }
 
 // --------------------------------------------------------------- the chart

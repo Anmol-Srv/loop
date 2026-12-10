@@ -198,8 +198,17 @@ pub fn agent_tools() -> Vec<ToolDef> {
         tool(
             "task_ask",
             "Ask your owner a question that only they can decide. The task shows as waiting on them until \
-             they answer.",
-            with_body(),
+             they answer. Give the answer you would pick as recommendation: if their Autopilot waits a set \
+             time with no reply, it answers with your recommendation and you carry on, saying so in your \
+             submission.",
+            schema(
+                json!({
+                    "taskId": uuid,
+                    "body": { "type": "string" },
+                    "recommendation": { "type": "string", "description": "The answer you would pick, in one line." },
+                }),
+                &["taskId", "body"],
+            ),
         ),
         tool(
             "task_attach",
@@ -244,12 +253,15 @@ pub fn agent_tools() -> Vec<ToolDef> {
             "Send your owner a plan before you build, and wait for their approval: task_submit and \
              attaching a pr are refused until they approve it. Every call is a new revision; send another \
              after 'plan_changes' with what you changed. End your run once you've sent it — you'll get a \
-             'plan_approved' or 'plan_changes' event when they decide.",
+             'plan_approved' or 'plan_changes' event when they decide. Their Autopilot may approve it at \
+             once; then 'plan_approved' arrives straight away. Set risky when the plan touches money, auth, \
+             data deletion or a migration, so it always waits for a person.",
             schema(
                 json!({
                     "taskId": uuid,
                     "summary": { "type": "string", "maxLength": 600, "description": "A short, plain-language line your owner can skim." },
                     "plan": { "type": "string", "maxLength": 20000, "description": "The concrete steps, files and approach." },
+                    "risky": { "type": "boolean", "description": "True when it touches money, auth, data deletion or a migration." },
                 }),
                 &["taskId", "summary", "plan"],
             ),
@@ -274,9 +286,9 @@ pub fn agent_tools() -> Vec<ToolDef> {
         tool(
             "task_submit",
             "Submit your task for your owner to approve, asking to move it to a finishing status \
-             (engineering: completed or shipped; design: handoff or completed). Refused until your plan for \
+             (engineering: shipped; design: handoff; work with no change to deliver: completed). Refused until your plan for \
              this hand-off is approved (task_plan). Evidence is checked now: \
-             engineering completed needs a pr or commit attached, design handoff needs a figma link, \
+             engineering shipped needs a pr or commit attached, design handoff needs a figma link, \
              unless you give manualReason.",
             schema(
                 json!({

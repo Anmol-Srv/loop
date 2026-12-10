@@ -73,6 +73,7 @@ pub fn sidebar(
     ui: &mut Ui,
     brand: &Brand<'_>,
     groups: &[NavGroup<'_>],
+    tail: &[NavItem<'_>],
     footer: impl FnOnce(&mut Ui),
 ) -> (Option<(usize, usize)>, bool, Response) {
     let mut clicked = None;
@@ -94,20 +95,25 @@ pub fn sidebar(
             // because the window has no title bar.
             ui.add_space(TRAFFIC_LIGHTS);
 
-            switcher = Some(workspace_button(ui, brand, narrow));
             if !narrow {
-                ui.add_space(space::MD);
-                search = search_field(ui).clicked();
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), MARK_SIZE + space::MD), egui::Sense::hover());
+                let slot = egui::Rect::from_min_max(egui::pos2(row.right() - row.height(), row.top()), row.max);
+                let brand_rect = row.with_max_x(slot.left() - space::XXS);
+                switcher = Some(ui.scope_builder(egui::UiBuilder::new().max_rect(brand_rect), |ui| workspace_button(ui, brand, false)).inner);
+                search = search_button(ui, slot).clicked();
                 ui.add_space(space::MD);
             } else {
+                switcher = Some(workspace_button(ui, brand, true));
                 // The box has no room, so search becomes one more icon row
                 // and its hover text carries the shortcut.
                 let item = NavItem::new(egui_phosphor::regular::MAGNIFYING_GLASS, "Search (\u{2318}K)", false);
                 ui.add_space(space::XS);
-                search = nav_item(ui, &item, true).clicked();
+                search = nav_item(ui, &item, true, false).clicked();
                 ui.add_space(space::SM);
             }
 
+            let pill = ui.painter().add(egui::Shape::Noop);
+            let mut selected_rect: Option<egui::Rect> = None;
             for (g, group) in groups.iter().enumerate() {
                 if !narrow && !group.label.is_empty() {
                     ui.add_space(space::SM);
@@ -120,8 +126,13 @@ pub fn sidebar(
                     ui.add_space(space::XXS);
                 }
                 for (i, item) in group.items.iter().enumerate() {
-                    if nav_item(ui, item, narrow).clicked() {
+                    let resp = nav_item(ui, item, narrow, false);
+                    if item.selected {
+                        selected_rect = Some(resp.rect);
+                    }
+                    if resp.clicked() {
                         clicked = Some((g, i));
+                        note_nav_click(ui);
                     }
                 }
                 ui.add_space(space::SM);
@@ -137,10 +148,67 @@ pub fn sidebar(
                     ui.cursor().top(),
                     egui::Stroke::new(1.0, colour::LINE_SOFT()),
                 );
+                if !tail.is_empty() {
+                    ui.add_space(space::SM);
+                    for (i, item) in tail.iter().enumerate().rev() {
+                        let resp = nav_item(ui, item, narrow, false);
+                        if item.selected {
+                            selected_rect = Some(resp.rect);
+                        }
+                        if resp.clicked() {
+                            clicked = Some((groups.len(), i));
+                            note_nav_click(ui);
+                        }
+                    }
+                }
             });
+
+            if let Some(target) = selected_rect {
+                let ctx = ui.ctx().clone();
+                let id = egui::Id::new("shell:nav-pill");
+                let clicked_recently = ctx
+                    .data(|d| d.get_temp::<u64>(id.with("clicked")))
+                    .is_some_and(|p| p + 2 >= ctx.cumulative_pass_nr());
+                let moved = ctx.data(|d| d.get_temp::<f32>(id.with("target"))).is_some_and(|t| t != target.top());
+                ctx.data_mut(|d| d.insert_temp(id.with("target"), target.top()));
+                if moved && !clicked_recently {
+                    super::motion::snap(&ctx, id, target.top());
+                }
+                let top = super::motion::toward(&ctx, id, target.top(), 0.18, super::motion::ease_in_out);
+                let rect = egui::Rect::from_min_size(egui::pos2(target.left(), top), target.size());
+                ui.painter().set(pill, egui::Shape::rect_filled(rect, radius::SM as f32, colour::SURFACE_ACTIVE()));
+            }
         });
 
     (clicked, search, switcher.expect("drawn above"))
+}
+
+fn note_nav_click(ui: &Ui) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("shell:nav-pill").with("clicked"), pass));
+}
+
+fn badge_pop(ctx: &egui::Context, label: &str, badge: usize) -> Option<(f32, f32)> {
+    let id = egui::Id::new(("nav-badge", label));
+    let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
+    let (last, last_pass) = ctx.data(|d| d.get_temp::<(usize, u64)>(id)).unwrap_or((badge, pass));
+    ctx.data_mut(|d| d.insert_temp(id, (badge, pass)));
+    if badge > last && last_pass + 1 >= pass && !super::motion::still(ctx) {
+        ctx.data_mut(|d| d.insert_temp(id.with("pop"), now));
+    }
+    let start = ctx.data(|d| d.get_temp::<f64>(id.with("pop")))?;
+    let age = (now - start) as f32;
+    if age >= 0.5 {
+        return None;
+    }
+    ctx.request_repaint();
+    let scale = if age < 0.32 {
+        1.0 + 0.18 * (std::f32::consts::PI * super::motion::ease_out(age / 0.32)).sin()
+    } else {
+        1.0
+    };
+    Some((scale, super::motion::ease_out(age / 0.5)))
 }
 
 /// The product mark: the orange loop, in its own colours on either palette,
@@ -240,12 +308,9 @@ fn workspace_button(ui: &mut Ui, brand: &Brand<'_>, narrow: bool) -> Response {
         colour::TEXT(),
         room,
     );
-    let detail = super::widgets::truncated(ui, brand.detail, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT(), room);
-    let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
-    let name_h = name.size().y;
+    let top = rect.center().y - name.size().y / 2.0;
     let p = ui.painter();
     p.galley(egui::pos2(x, top), name, colour::TEXT());
-    p.galley(egui::pos2(x, top + name_h), detail, colour::TEXT_FAINT());
     if brand.switchable {
         p.text(
             egui::pos2(rect.right() - space::XS - caret_w / 2.0, rect.center().y),
@@ -278,63 +343,36 @@ pub fn paint_lock_badge(p: &egui::Painter, c: egui::Pos2) {
 
 /// The palette's front door. Drawn as a box rather than a button because
 /// that is where people look for search, and the shortcut chip teaches ⌘K.
-fn search_field(ui: &mut Ui) -> Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), size::CONTROL + 2.0),
-        egui::Sense::click(),
-    );
-    let response = super::motion::operable(ui, response, radius::SM as f32);
+fn search_button(ui: &mut Ui, rect: egui::Rect) -> Response {
+    let response = ui.interact(rect, egui::Id::new("shell:search"), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search"));
+    let response = super::motion::operable(ui, response, radius::MD as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = super::motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, colour::INSET());
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(1.0, if response.hovered() { colour::LINE_STRONG() } else { colour::LINE() }),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
-        egui::pos2(rect.left() + space::SM, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        egui_phosphor::regular::MAGNIFYING_GLASS,
-        egui::FontId::proportional(text::BODY),
-        colour::TEXT_FAINT(),
-    );
-    p.text(
-        egui::pos2(rect.left() + space::SM + size::ICON_COL, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "Search",
-        egui::FontId::proportional(text::SMALL),
-        colour::TEXT_FAINT(),
-    );
-    // The shortcut chip, so the affordance teaches itself.
-    for (i, key) in ["K", "\u{2318}"].iter().enumerate() {
-        let w = 18.0;
-        let chip = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - space::SM - w / 2.0 - i as f32 * (w + 2.0), rect.center().y),
-            egui::vec2(w, 16.0),
-        );
-        p.rect_filled(chip, radius::SM as f32 - 2.0, colour::SURFACE_HOVER());
-        p.text(
-            chip.center(),
-            egui::Align2::CENTER_CENTER,
-            key,
-            egui::FontId::proportional(text::CAPTION),
-            colour::TEXT_MUTED(),
-        );
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::MD as f32, fill);
     }
-    if response.hovered() {
+    if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        egui_phosphor::regular::MAGNIFYING_GLASS,
+        egui::FontId::proportional(text::BODY),
+        if hot { colour::TEXT_2() } else { colour::TEXT_FAINT() },
+    );
+    response.on_hover_text("Search  \u{2318}K")
 }
 
 /// One sidebar row, for a sidebar that is not the app's own — the Settings
 /// window's section list — so both sidebars are the same component.
 pub fn nav_row(ui: &mut Ui, item: &NavItem<'_>) -> Response {
-    nav_item(ui, item, false)
+    nav_item(ui, item, false, true)
 }
 
-fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
+fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool, own_pill: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), size::NAV_ROW),
         egui::Sense::click(),
@@ -350,21 +388,25 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
     let response = super::motion::operable(ui, response, radius::SM as f32);
 
     let r = radius::SM as f32;
-    // The selected pill eases in, so switching tabs reads as one surface
-    // moving rather than two surfaces blinking.
-    let sel = super::motion::to(ui, response.id.with("sel"), item.selected, super::motion::BASE);
     let hov = super::motion::to(
         ui,
         response.id.with("hov"),
         response.hovered() || response.has_focus(),
         super::motion::FAST,
     );
-    let p = ui.painter();
-    if sel > 0.001 {
-        p.rect_filled(rect, r, colour::SURFACE_ACTIVE().gamma_multiply(sel));
-    } else if hov > 0.001 {
-        p.rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
+    if own_pill {
+        let sel = super::motion::to(ui, response.id.with("sel"), item.selected, super::motion::BASE);
+        let p = ui.painter();
+        if sel > 0.001 {
+            p.rect_filled(rect, r, colour::SURFACE_ACTIVE().gamma_multiply(sel));
+        } else if hov > 0.001 {
+            p.rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
+        }
+    } else if !item.selected && hov > 0.001 {
+        ui.painter().rect_filled(rect, r, colour::SURFACE().gamma_multiply(hov));
     }
+    let pop = if item.badge > 0 { badge_pop(ui.ctx(), item.label, item.badge) } else { None };
+    let (pop_scale, pop_ring) = pop.unwrap_or((1.0, 0.0));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -387,7 +429,15 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
         // No room for the number: an accent dot says something waits here,
         // and the hover says how much.
         if item.badge > 0 {
-            p.circle_filled(rect.center() + egui::vec2(space::SM, -space::SM), 3.5, colour::ACCENT());
+            let dot = rect.center() + egui::vec2(space::SM, -space::SM);
+            p.circle_filled(dot, 3.5 * pop_scale, colour::ACCENT());
+            if pop.is_some() {
+                p.circle_stroke(
+                    dot,
+                    3.5 + 6.0 * pop_ring,
+                    egui::Stroke::new(1.5, colour::ACCENT().gamma_multiply(0.5 * (1.0 - pop_ring))),
+                );
+            }
             return response.on_hover_text(format!("{} \u{00B7} {}", item.label, item.badge));
         }
         return response.on_hover_text(item.label);
@@ -413,7 +463,7 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
         Some((
             p.layout_no_wrap(
                 item.badge.to_string(),
-                egui::FontId::proportional(text::CAPTION),
+                egui::FontId::proportional(text::CAPTION * pop_scale),
                 colour::ON_ACCENT(),
             ),
             true,
@@ -447,14 +497,22 @@ fn nav_item(ui: &mut Ui, item: &NavItem<'_>, narrow: bool) -> Response {
 
     match trailing {
         Some((galley, true)) => {
-            let w = galley.size().x + space::MD;
+            let w = galley.size().x + space::MD * pop_scale;
             let badge = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - space::SM - w / 2.0, rect.center().y),
-                egui::vec2(w, size::BADGE_H),
+                egui::pos2(rect.right() - space::SM - w / pop_scale / 2.0, rect.center().y),
+                egui::vec2(w, size::BADGE_H * pop_scale),
             );
             // The accent, as the comment above promises: white on the
             // danger red it used to be was 2.6:1.
             p.rect_filled(badge, radius::PILL as f32, colour::ACCENT());
+            if pop.is_some() {
+                p.rect_stroke(
+                    badge.expand(6.0 * pop_ring),
+                    radius::PILL as f32,
+                    egui::Stroke::new(1.5, colour::ACCENT().gamma_multiply(0.5 * (1.0 - pop_ring))),
+                    egui::StrokeKind::Outside,
+                );
+            }
             p.galley(badge.center() - galley.size() / 2.0, galley, colour::ON_ACCENT());
         }
         Some((galley, false)) => {
@@ -481,6 +539,105 @@ thread_local! {
     static WANTS_SIDE: Cell<bool> = const { Cell::new(false) };
     static TITLE_SEEN: Cell<Option<bool>> = const { Cell::new(None) };
     static ROOMY: Cell<bool> = const { Cell::new(false) };
+    static PANE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub const LIST_W: f32 = 380.0;
+const PROPS_KEY: &str = "shell:properties";
+
+pub fn split(ui: &mut Ui, list: impl FnOnce(&mut Ui), detail: impl FnOnce(&mut Ui)) {
+    split_at(ui, None, list, detail);
+}
+
+pub fn split_at(ui: &mut Ui, list_w: Option<f32>, list: impl FnOnce(&mut Ui), detail: impl FnOnce(&mut Ui)) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(colour::CANVAS()))
+        .show(ui, |ui| {
+            let full = ui.max_rect();
+            ROOMY.set(false);
+            let list_w = list_w.unwrap_or_else(|| (full.width() * 0.38).clamp(300.0, LIST_W));
+            let left = full.with_max_x(full.left() + list_w);
+            let right = full.with_min_x(left.right() + 1.0);
+            ui.painter().rect_filled(left, 0.0, colour::CHROME());
+            pane(ui, left, "shell:list", space::SM, list);
+            ui.painter().vline(left.right() + 0.5, full.y_range(), egui::Stroke::new(1.0, colour::LINE_SOFT()));
+            PANE.set(true);
+            pane(ui, right, "shell:detail", space::XXL, detail);
+            PANE.set(false);
+            WANTS_SIDE.set(false);
+            TITLE_SEEN.take();
+        });
+}
+
+pub fn in_pane() -> bool {
+    PANE.get()
+}
+
+fn pane(ui: &mut Ui, rect: egui::Rect, salt: &'static str, margin: f32, body: impl FnOnce(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), size::TOOLBAR));
+    let drag = ui.interact(bar, egui::Id::new((salt, "drag")), egui::Sense::click_and_drag());
+    if drag.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    let inset = margin.max(space::LG);
+    let row = egui::Rect::from_x_y_ranges(
+        egui::Rangef::new(rect.left() + inset, rect.right() - inset),
+        bar.y_range(),
+    );
+    let trail_key = egui::Id::new((TRAIL_KEY, salt));
+    let trail_w = ctx.data(|d| d.get_temp::<f32>(trail_key)).unwrap_or(0.0);
+    let lead_right = row.right() - if trail_w > 0.0 { trail_w + space::LG } else { 0.0 };
+    let mut slot = |name: &str, r: egui::Rect, layout: Layout| {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt((salt, name)).max_rect(r).layout(layout));
+        child.spacing_mut().item_spacing.x = space::SM;
+        child
+    };
+    let lead = slot("lead", row.with_max_x(lead_right.max(row.left())), Layout::left_to_right(Align::Center));
+    let trail = slot("trail", row, Layout::right_to_left(Align::Center));
+    let outer = BAR.replace(Some(Bar { lead, trail }));
+
+    let below = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom()), rect.max);
+    let mut scroller = ui.new_child(egui::UiBuilder::new().id_salt((salt, "body")).max_rect(below).layout(Layout::top_down(Align::Min)));
+    let out = egui::ScrollArea::vertical()
+        .id_salt((salt, "scroll"))
+        .auto_shrink(false)
+        .content_margin(egui::Margin {
+            left: margin as i8,
+            right: margin as i8,
+            top: space::MD as i8,
+            bottom: space::XXL as i8,
+        })
+        .show(&mut scroller, |ui| {
+            centred(ui, body);
+            edge_scroll(ui);
+        });
+    let line = if out.state.offset.y > 0.5 { colour::LINE() } else { colour::LINE_SOFT() };
+    ui.painter().hline(rect.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, line));
+
+    if let Some(Bar { trail, .. }) = BAR.replace(outer) {
+        let used = (row.right() - trail.min_rect().left()).max(0.0);
+        if (used - trail_w).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(trail_key, used));
+            ctx.request_discard("pane toolbar");
+        }
+    }
+}
+
+fn centred(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let avail = ui.available_width();
+    if avail > size::CONTENT_MAX {
+        let side = (avail - size::CONTENT_MAX) / 2.0;
+        ui.horizontal(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_max_width(size::CONTENT_MAX);
+                body(ui);
+            });
+        });
+    } else {
+        body(ui);
+    }
 }
 
 const SIDE_KEY: &str = "shell:side";
@@ -547,19 +704,7 @@ pub fn content(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
                     bottom: space::XXL as i8,
                 })
                 .show(&mut scroller, |ui| {
-                    let avail = ui.available_width();
-                    if avail > size::CONTENT_MAX {
-                        let side = (avail - size::CONTENT_MAX) / 2.0;
-                        ui.horizontal(|ui| {
-                            ui.add_space(side);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(size::CONTENT_MAX);
-                                body(ui);
-                            });
-                        });
-                    } else {
-                        body(ui);
-                    }
+                    centred(ui, body);
                     edge_scroll(ui);
                 });
             let line = if out.state.offset.y > 0.5 { colour::LINE() } else { colour::LINE_SOFT() };
@@ -862,6 +1007,12 @@ pub fn with_rail(
     mut content: impl FnMut(&mut Ui, Part),
     rail: impl FnOnce(&mut Ui),
 ) {
+    if PANE.get() {
+        content(ui, Part::Header);
+        properties(ui, rail);
+        content(ui, Part::Body);
+        return;
+    }
     WANTS_SIDE.set(true);
     match SIDE.take() {
         Some(mut side) => {
@@ -884,11 +1035,48 @@ pub fn with_rail(
         }
         None => {
             content(ui, Part::Header);
-            ui.add_space(space::LG);
-            rail_surface(ui, rail);
+            properties(ui, rail);
             content(ui, Part::Body);
         }
     }
+}
+
+fn properties(ui: &mut Ui, rail: impl FnOnce(&mut Ui)) {
+    let key = egui::Id::new(PROPS_KEY);
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    ui.add_space(space::LG);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), egui::Sense::click());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Properties");
+        info.selected = Some(open);
+        info
+    });
+    let response = super::motion::operable(ui, response, radius::SM as f32);
+    let hot = response.hovered() || response.has_focus();
+    let turn = super::motion::to(ui, key.with("turn"), open, super::motion::FAST);
+    let ink = if hot { colour::TEXT() } else { colour::TEXT_MUTED() };
+    let p = ui.painter();
+    super::glyph::caret(p, egui::pos2(rect.left() + 5.0, rect.center().y), text::BODY, turn, ink);
+    p.text(
+        egui::pos2(rect.left() + space::LG, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Properties",
+        egui::FontId::new(text::SMALL, egui::FontFamily::Name(super::theme::MEDIUM.into())),
+        ink,
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(key, !open));
+    }
+    if open {
+        ui.add_space(space::XS);
+        rail_surface(ui, rail);
+    }
+    ui.add_space(space::SM);
+    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, colour::LINE_SOFT()));
 }
 
 /// Content width at which the properties rail sits beside the content rather
@@ -897,18 +1085,13 @@ pub fn with_rail(
 const RAIL_AT: f32 = 760.0;
 
 fn rail_surface(ui: &mut Ui, rail: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
-        .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::same(space::LG as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // Every picker in the rail is one width, so Status, Priority, the
-            // dates and Labels line up as a column of equal controls.
-            ui.spacing_mut().interact_size.x = size::PICKER_W;
-            rail(ui);
-        });
+    ui.scope(|ui| {
+        ui.set_width(ui.available_width());
+        // Every picker in the rail is one width, so Status, Priority, the
+        // dates and Labels line up as a column of equal controls.
+        ui.spacing_mut().interact_size.x = size::PICKER_W;
+        rail(ui);
+    });
 }
 
 /// One row of the properties rail: a muted label, then the value.

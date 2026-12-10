@@ -79,6 +79,7 @@ pub struct Net {
     /// Binary payloads (a filed message's images) by key. Never refreshed:
     /// the bytes behind a file id do not change.
     blobs: HashMap<String, Result<Arc<Vec<u8>>, String>>,
+    stale: HashSet<String>,
 }
 
 impl Net {
@@ -110,6 +111,7 @@ impl Net {
             // Each job is its own task, so one slow request no longer holds up
             // every page behind it.
             rt.block_on(async {
+                tokio::spawn(crate::desktop::notify::watch(client.clone()));
                 while let Some(job) = job_rx.recv().await {
                     let (client, reply_tx, repaint) = (client.clone(), reply_tx.clone(), repaint.clone());
                     tokio::spawn(async move {
@@ -147,10 +149,12 @@ impl Net {
             etags: HashMap::new(),
             gens: HashMap::new(),
             blobs: HashMap::new(),
+            stale: HashSet::new(),
         }
     }
 
     pub fn get(&mut self, key: &str, path: &str) {
+        self.stale.remove(key);
         self.paths.insert(key.to_string(), path.to_string());
         // Only a copy still on hand can be revalidated; without one a `304`
         // would leave nothing to show.
@@ -213,7 +217,7 @@ impl Net {
     /// Views call this from `ui()`, which runs every frame.
     pub fn get_once(&mut self, key: &str, path: &str) {
         self.touched.insert(key.to_string());
-        if !self.results.contains_key(key) && !self.is_loading(key) {
+        if (!self.results.contains_key(key) || self.stale.contains(key)) && !self.is_loading(key) {
             self.get(key, path);
         }
     }
@@ -320,6 +324,75 @@ impl Net {
         }
     }
 
+    pub fn refresh(&mut self, key: &str) {
+        if self.data(key).is_none() || !self.paths.contains_key(key) {
+            self.invalidate(key);
+            return;
+        }
+        self.supersede(key);
+        self.stale.insert(key.to_string());
+    }
+
+    pub fn refresh_prefix(&mut self, prefix: &str) {
+        let keys: Vec<String> = self.results.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        for key in keys {
+            self.refresh(&key);
+        }
+    }
+
+    pub fn edit(&mut self, key: &str, f: impl FnOnce(&mut Value)) {
+        let Some(Ok(v)) = self.results.get_mut(key) else { return };
+        f(Arc::make_mut(v));
+        self.edited(key.to_string());
+    }
+
+    pub fn edit_by_id(&mut self, id: &str, f: impl Fn(&mut serde_json::Map<String, Value>)) {
+        self.rewrite(|v| has(v, &|x: &Value| id_of(x) == Some(id)), |v| edit_in(v, id, &f));
+    }
+
+    pub fn drop_where(&mut self, pred: impl Fn(&Value) -> bool) {
+        self.rewrite(|v| has(v, &pred), |v| drop_in(v, &pred));
+    }
+
+    pub fn merge(&mut self, record: &Value) {
+        let (Some(id), Value::Object(fields)) = (id_of(record), record) else { return };
+        self.edit_by_id(id, |t| t.extend(fields.clone()));
+    }
+
+    fn rewrite(&mut self, matches: impl Fn(&Value) -> bool, f: impl Fn(&mut Value)) {
+        let mut changed = Vec::new();
+        for (key, result) in self.results.iter_mut() {
+            if let Ok(v) = result {
+                if matches(v) {
+                    f(Arc::make_mut(v));
+                    changed.push(key.clone());
+                }
+            }
+        }
+        for key in changed {
+            self.edited(key);
+        }
+    }
+
+    fn edited(&mut self, key: String) {
+        self.seq += 1;
+        self.gens.insert(key.clone(), self.seq);
+        self.etags.remove(&key);
+        if self.paths.contains_key(&key) {
+            self.supersede(&key);
+        }
+    }
+
+    fn supersede(&mut self, key: &str) {
+        if self.is_loading(key) {
+            self.seq += 1;
+            self.latest.insert(key.to_string(), self.seq);
+            self.inflight.insert(key.to_string(), false);
+            self.refreshing.remove(key);
+            self.stale.insert(key.to_string());
+        }
+    }
+
     /// A background refresh in flight may have been read before the change
     /// that invalidated it, so its reply is ignored and the next `get_once`
     /// asks again.
@@ -362,6 +435,43 @@ impl Net {
     }
 }
 
+fn id_of(v: &Value) -> Option<&str> {
+    v.get("id").and_then(Value::as_str)
+}
+
+fn has(v: &Value, pred: &dyn Fn(&Value) -> bool) -> bool {
+    pred(v)
+        || match v {
+            Value::Object(m) => m.values().any(|c| has(c, pred)),
+            Value::Array(a) => a.iter().any(|c| has(c, pred)),
+            _ => false,
+        }
+}
+
+fn edit_in(v: &mut Value, id: &str, f: &dyn Fn(&mut serde_json::Map<String, Value>)) {
+    match v {
+        Value::Object(m) => {
+            if m.get("id").and_then(Value::as_str) == Some(id) {
+                f(m);
+            }
+            m.values_mut().for_each(|c| edit_in(c, id, f));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|c| edit_in(c, id, f)),
+        _ => {}
+    }
+}
+
+fn drop_in(v: &mut Value, pred: &dyn Fn(&Value) -> bool) {
+    match v {
+        Value::Object(m) => m.values_mut().for_each(|c| drop_in(c, pred)),
+        Value::Array(a) => {
+            a.retain(|c| !pred(c));
+            a.iter_mut().for_each(|c| drop_in(c, pred));
+        }
+        _ => {}
+    }
+}
+
 /// Work a view derives from its payloads, done once rather than every frame:
 /// `f` runs again only when `stamp` changes — the generations it read, and
 /// whatever else it depends on. Held in egui's temp store under `id`, beside
@@ -379,4 +489,51 @@ where
     let value = Arc::new(f());
     ctx.data_mut(|d| d.insert_temp(id, (stamp, value.clone())));
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::Net;
+
+    fn net() -> Net {
+        Net::spawn("http://127.0.0.1:9".into(), "t".into(), egui::Context::default())
+    }
+
+    #[test]
+    fn an_edit_reaches_every_copy_and_a_drop_leaves_the_record_itself() {
+        let mut net = net();
+        net.seed("list", json!([{"id": "a", "status": "triage"}, {"id": "b", "status": "open"}]));
+        net.seed("home", json!({"myTasks": [{"id": "a", "status": "triage"}], "needsAttention": [{"taskId": "a", "kind": "triage"}]}));
+        net.seed("one", json!({"id": "a", "status": "triage"}));
+        let before = net.generation("list");
+
+        net.merge(&json!({"id": "a", "status": "open"}));
+        assert_eq!(net.data("list").unwrap()[0]["status"], "open");
+        assert_eq!(net.data("home").unwrap()["myTasks"][0]["status"], "open");
+        assert_eq!(net.data("one").unwrap()["status"], "open");
+        assert_ne!(net.generation("list"), before);
+
+        let about_a = |x: &Value| x.get("id") == Some(&json!("a")) || x.get("taskId") == Some(&json!("a"));
+        net.drop_where(about_a);
+        assert_eq!(net.data("list").unwrap(), &json!([{"id": "b", "status": "open"}]));
+        assert_eq!(net.data("home").unwrap()["needsAttention"], json!([]));
+        assert_eq!(net.data("one").unwrap()["id"], "a");
+    }
+
+    #[test]
+    fn a_refresh_keeps_what_is_shown_until_the_new_copy_lands() {
+        let mut net = net();
+        net.get("list", "/list");
+        net.seed("list", json!([1, 2]));
+        net.refresh("list");
+        net.get_once("list", "/list");
+        assert!(net.is_loading("list"));
+        assert_eq!(net.data("list"), Some(&json!([1, 2])));
+
+        net.seed("reply", json!({"ok": true}));
+        net.refresh("reply");
+        assert!(net.peek("reply").is_none());
+    }
 }

@@ -27,7 +27,7 @@ use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
     cards as c, colour, radius, shell, size, space, status_label, text, theme, viz, widgets as w,
 };
-use crate::desktop::net::memo;
+use crate::desktop::net::{memo, Net};
 use crate::desktop::App;
 
 pub(super) const PROJECTS_KEY: &str = "board:projects";
@@ -43,6 +43,16 @@ const SHOWN: &str = "projects:shown";
 /// The shared label vocabulary. Not under `board:` — it outlives any one
 /// project, so a create's invalidation sweep has no business dropping it.
 pub(super) const LABELS_KEY: &str = "projects:labels";
+
+pub(super) fn add_label(net: &mut Net, label: &Value) {
+    let id = str_at(label, "id");
+    net.edit(LABELS_KEY, |v| {
+        if let Some(all) = v.as_array_mut().filter(|a| !a.iter().any(|l| str_at(l, "id") == id)) {
+            all.push(label.clone());
+        }
+    });
+    net.refresh(LABELS_KEY);
+}
 /// Where a new label's reply is collected.
 const NEW_LABEL_KEY: &str = "projects:new-label";
 
@@ -202,13 +212,13 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     // too.
     if net.data(CREATE_KEY).is_some() {
         net.invalidate(CREATE_KEY);
-        net.invalidate(PROJECTS_KEY);
-        net.invalidate("home");
-        net.invalidate(super::chrome::COUNTS);
-        net.invalidate_prefix("task:");
+        net.refresh(PROJECTS_KEY);
+        net.refresh("home");
+        net.refresh(super::chrome::COUNTS);
+        net.refresh_prefix("task:");
         // The form hands out tasks too, so an assignee's personal list is stale
         // the moment this succeeds.
-        net.invalidate_prefix("mytasks");
+        net.refresh_prefix("mytasks");
         app.board.creating = None;
     }
 
@@ -220,7 +230,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if let Some(label) = created {
         let net = app.net.as_mut().unwrap();
         net.invalidate(NEW_LABEL_KEY);
-        net.invalidate(LABELS_KEY);
+        add_label(net, &label);
         if let Some(draft) = app.board.creating.as_mut() {
             let id = str_at(&label, "id").to_owned();
             if !id.is_empty() && !draft.labels.contains(&id) {
@@ -263,7 +273,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     shell::page_title(ui, "Projects", "", |ui| {
         // The form is the button's own state: while it is open the button
         // would only re-open what is already open.
-        if app.board.creating.is_none() && w::primary(ui, "Create project", can_write).clicked() {
+        if app.board.creating.is_none() && w::icon_button(ui, egui_phosphor::regular::PLUS, "Create project", w::Emphasis::Primary, can_write).clicked() {
             start_create = true;
         }
     });
@@ -484,7 +494,26 @@ fn project_row(row: &mut table::Cells<'_, '_, '_>, p: &Value, flow: Option<&Valu
 
     // The name, then its labels. The name is what gives ground when there are
     // chips: a truncated name is still recognisable, a clipped chip is not.
-    row.at(0, |ui| name_with_labels(ui, str_at(p, "name"), title_ink(p), &array(p.get("labels"))));
+    let lead = (!row.shows(4)).then(|| num_at(p, "priority"));
+    let late = health(p, done, total).filter(|(_, h)| !row.shows(6) && *h != Health::Fine);
+    row.at(0, |ui| {
+        let labels = array(p.get("labels"));
+        let Some((days, h)) = late else {
+            name_with_labels(ui, str_at(p, "name"), title_ink(p), &labels, lead);
+            return;
+        };
+        let when = relative_day(days);
+        let when_w = ui
+            .painter()
+            .layout_no_wrap(when.clone(), egui::FontId::proportional(text::SMALL), h.ink())
+            .size()
+            .x;
+        let room = (ui.available_width() - when_w - space::SM).max(NAME_MIN_W);
+        ui.allocate_ui(egui::vec2(room, table::ROW_H), |ui| {
+            name_with_labels(ui, str_at(p, "name"), title_ink(p), &labels, lead);
+        });
+        ui.label(RichText::new(when).size(text::SMALL).color(h.ink())).on_hover_text(h.hover(p, done, total));
+    });
 
     // One line. The column clips, and a wrapped cell would make one row taller
     // than the rest of the table.
@@ -503,7 +532,7 @@ fn project_row(row: &mut table::Cells<'_, '_, '_>, p: &Value, flow: Option<&Valu
     // same thing as the Tasks column beside it.
     row.at(3, |ui| {
         if total > 0 {
-            w::progress(ui, fraction(done, total), PROGRESS_BAR_W, colour::ACCENT());
+            w::progress(ui, fraction(done, total), PROGRESS_BAR_W, colour::INFO());
             ui.add_space(space::SM);
             ui.label(
                 RichText::new(format!("{}%", done * 100 / total))
@@ -567,12 +596,23 @@ pub(super) fn label_colours(name: &str) -> (egui::Color32, egui::Color32) {
 /// A row's name and then its labels: two badges and a "+N". The name is
 /// what gives ground when there are badges — a truncated name is still
 /// recognisable, a clipped badge is not. Projects and every task table.
-pub(super) fn name_with_labels(ui: &mut egui::Ui, name: &str, ink: egui::Color32, labels: &[Value]) {
-    ui.spacing_mut().item_spacing.x = space::XS;
+pub(super) fn name_with_labels(
+    ui: &mut egui::Ui,
+    name: &str,
+    ink: egui::Color32,
+    labels: &[Value],
+    lead: Option<i64>,
+) {
+    ui.spacing_mut().item_spacing.x = space::SM;
+    if let Some(p) = lead {
+        let font = egui::FontId::new(text::CAPTION, egui::FontFamily::Name(theme::BOLD.into()));
+        let slot = ui.painter().layout_no_wrap("P0".to_owned(), font, colour::TEXT()).size();
+        let (rect, _) = ui.allocate_exact_size(slot, egui::Sense::hover());
+        c::priority(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), p);
+    }
     let badge_w = |s: &str| {
         ui.painter().layout_no_wrap(s.to_owned(), egui::FontId::proportional(text::SMALL), colour::TEXT()).size().x
-            + space::SM * 2.0
-            + space::XS
+            + space::SM
     };
     let widths: Vec<f32> = labels.iter().take(MAX_LABEL_CHIPS).map(|l| badge_w(str_at(l, "name"))).collect();
     let avail = ui.available_width();
@@ -590,12 +630,16 @@ pub(super) fn name_with_labels(ui: &mut egui::Ui, name: &str, ink: egui::Color32
         table::strong_label(ui, name, ink);
     });
     for label in labels.iter().take(shown) {
-        label_badge(ui, label);
+        label_tag(ui, str_at(label, "name"));
     }
     if extra > 0 {
         let rest: Vec<&str> = labels.iter().skip(shown).map(|l| str_at(l, "name")).collect();
-        c::badge(ui, &format!("+{extra}"), colour::TEXT_MUTED(), colour::TEXT_2()).on_hover_text(rest.join(", "));
+        label_tag(ui, &format!("+{extra}")).on_hover_text(rest.join(", "));
     }
+}
+
+fn label_tag(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(name).size(text::SMALL).color(colour::TEXT_MUTED())).selectable(false))
 }
 
 /// One label, as a badge.
@@ -612,6 +656,7 @@ pub(super) fn label_picker(
     add: &str,
     all: &[Value],
     chosen: &mut Vec<String>,
+    quiet: bool,
 ) -> Option<Value> {
     let tags: Vec<viz::Tag<'_>> = all
         .iter()
@@ -628,7 +673,7 @@ pub(super) fn label_picker(
         .iter()
         .position(|(v, _)| !all.iter().any(|l| str_at(l, "colour") == *v))
         .unwrap_or(all.len() % LABEL_COLOURS.len());
-    viz::tag_picker(ui, add, &tags, chosen, &swatches, default).map(|new| {
+    viz::tag_picker(ui, add, &tags, chosen, &swatches, default, quiet).map(|new| {
         serde_json::json!({ "name": new.name, "colour": LABEL_COLOURS[new.swatch].0 })
     })
 }
@@ -718,7 +763,7 @@ pub(super) fn person_option(p: &Value) -> (String, String) {
     let label = if department.is_empty() {
         str_at(p, "name").to_string()
     } else {
-        format!("{} \u{00B7} {department}", str_at(p, "name"))
+        format!("{} \u{00B7} {}", str_at(p, "name"), c::sentence(department))
     };
     (str_at(p, "id").to_string(), label)
 }
@@ -882,13 +927,13 @@ fn properties_row(ui: &mut egui::Ui, draft: &mut Draft, labels: &[Value]) -> Opt
             viz::select(ui, "P2 Normal", &priorities, &mut draft.priority);
         });
         labelled(ui, "Start date", |ui| {
-            viz::date_picker(ui, "Not set", &mut draft.start);
+            viz::date_picker(ui, "Not set", &mut draft.start, false);
         });
         labelled(ui, "Target date", |ui| {
-            viz::date_picker(ui, "Not set", &mut draft.target);
+            viz::date_picker(ui, "Not set", &mut draft.target, false);
         });
         labelled(ui, "Labels", |ui| {
-            create = label_picker(ui, "Add labels", labels, &mut draft.labels);
+            create = label_picker(ui, "Add labels", labels, &mut draft.labels, false);
         });
     });
     create
@@ -897,6 +942,9 @@ fn properties_row(ui: &mut egui::Ui, draft: &mut Draft, labels: &[Value]) -> Opt
 /// A caption over a control, so a picker in the properties row carries its
 /// name the same way the fields above it do.
 fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui.max_rect().right() - ui.cursor().min.x < size::PICKER_W {
+        ui.end_row();
+    }
     ui.vertical(|ui| {
         w::caption(ui, label);
         ui.add_space(space::XXS);

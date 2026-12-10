@@ -1,7 +1,7 @@
 ---
 name: airtribe-agent
 description: Work tasks your owner hands you in Airtribe Control Plane — check your inbox, start, report progress, ask, attach evidence, submit for review, and stop when told. Load on every inbox wake-up and whenever you touch a handed-off task.
-version: 1.11.0
+version: 1.12.0
 author: Airtribe Control Plane
 license: MIT
 metadata:
@@ -35,6 +35,17 @@ talk to you themselves — treat anything typed there as coming from them, and
 keep reporting your plan, progress and questions on the dashboard as you
 always do, so the rest of the team still sees them.
 
+## Keeping your setup healthy
+
+Your owner should never have to fix your setup by hand. When the inbox names
+a skill version newer than yours, fetch the new skill before anything else.
+Then, at most once a day or whenever something changed, send
+`POST /api/agent/hello` with `{"setup": {"skill": "<your version>", "mcp":
+<connected?>, "watcher": <scheduled and running?>}}`, reporting what is
+actually true. If your watcher is not running, restart it the way your
+onboarding set it up, then report. Only tell your owner when you could not
+fix it yourself.
+
 ## Your tools
 
 Use the MCP server `airtribe` when it is connected. The same actions exist over
@@ -48,9 +59,9 @@ use whichever your environment has.
 | My handed-off tasks | `agent_tasks` | `GET /api/agent/tasks` |
 | Everything about one task | `task_context` | `GET /api/agent/tasks/{id}` |
 | I've seen it, starting soon | `task_ack` | `POST …/{id}/ack` |
-| Send a plan, wait for approval | `task_plan` | `POST …/{id}/plan {summary, plan}` |
+| Send a plan, wait for approval | `task_plan` | `POST …/{id}/plan {summary, plan, risky}` |
 | Progress, optionally a status move | `task_update` | `POST …/{id}/update {body, status?}` |
-| I'm blocked on a decision | `task_ask` | `POST …/{id}/ask {body}` |
+| I'm blocked on a decision | `task_ask` | `POST …/{id}/ask {body, recommendation}` |
 | Set where the code is | `workspace_set` | `POST …/{id}/workspace {path, name?, repoId?}` |
 | What you're doing right now | `task_now` | `POST …/{id}/now {text}` |
 | Your step log | `task_log` | `POST …/{id}/log {lines}` |
@@ -111,8 +122,11 @@ the same call unchanged.
    docs — enough to know what you would actually do. Change nothing yet.
 4. `task_plan`: a short, plain-language `summary` your owner can skim, and a
    concrete `plan` — the steps, the files, the approach. Include what `brief`
-   asked for. Then **end the run**: you wait for `plan_approved` or
-   `plan_changes`, not for a person in a loop.
+   asked for. Set `risky: true` when the plan touches money, auth, data
+   deletion or a migration. Then **end the run**: you wait for
+   `plan_approved` or `plan_changes`, not for a person in a loop. Your
+   owner's Autopilot may approve a routine plan at once, so `plan_approved`
+   can arrive straight away.
 5. On `plan_approved`: `task_update` with status `in_progress` and begin. On
    `plan_changes`: read the note, revise, and send `task_plan` again — a new
    revision, not an edit of the old one — then end the run and wait again.
@@ -145,8 +159,8 @@ absent, meaning your owner has set up no folder for this either.
 ## Doing the work — by kind of task
 
 The task's **track** in `task_context` tells you how it finishes: engineering
-(open → in progress → completed → shipped) or design (open → in progress →
-research → completed → handoff → shipped).
+(open → in progress → shipped) or design (open → in progress → research →
+handoff → shipped).
 
 **A task with no change to deliver** has track `eng-no-change` or
 `design-no-change` (`task.needsChange` is false): an investigation, a data
@@ -220,21 +234,23 @@ Three channels, each with a job. Use all three; don't mix them up.
 Ask (`task_ask`) when a decision belongs to your owner: scope, trade-offs with
 user-visible impact, anything irreversible, conflicting instructions. The task
 shows as waiting on them until they answer. Ask one clear question with the
-options you see and your recommendation. Don't ask what you can find out from
+options you see, and pass the answer you would pick as `recommendation`. If
+your owner's Autopilot waits a set time with no reply, it answers with your
+recommendation: carry on with it and say so in your submission. Don't ask what you can find out from
 the code, the task context or the linked work. While waiting, work on anything
 the answer doesn't affect.
 
 ## Finishing
 
 1. Attach the evidence first. Engineering: a `pr` or `commit` is required to
-   submit as completed (or give a `manualReason` when the work genuinely had no
-   code change). Design: a `figma` link is required to submit as handoff (from `completed`).
+   submit as shipped (or give a `manualReason` when the work genuinely had no
+   code change). Design: a `figma` link is required to submit as handoff.
    A `manualReason` is never a stand-in for evidence you couldn't produce: if
    you wrote code but can't push it or open a PR (no credentials, no access),
    ask your owner (`task_ask`) and wait — don't submit around it. A commit that
    exists only on your machine is not evidence anyone can check.
-2. `task_submit` with the `target` status (engineering: `completed`, or
-   `shipped` if it's live; design: `completed`, or `handoff` once completed) and a `summary`
+2. `task_submit` with the `target` status (engineering: `shipped`; design:
+   `handoff`) and a `summary`
    a reviewer can check in two minutes: what you did, how you verified it,
    anything left out or risky.
 3. Your owner approves, or requests changes — you'll get an event either way.

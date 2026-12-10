@@ -42,8 +42,7 @@ struct Hit {
     title: String,
     /// Muted text after the title: a task's project.
     context: String,
-    /// The raw status, drawn as a chip on the right.
-    status: Option<String>,
+    status: Option<(String, c::Tone)>,
     target: Target,
 }
 
@@ -52,8 +51,8 @@ struct Hit {
 pub fn open(app: &mut App) {
     app.palette = State { open: true, ..State::default() };
     if let Some(n) = app.net.as_mut() {
-        n.invalidate(TASKS);
-        n.invalidate(PROJECTS);
+        n.refresh(TASKS);
+        n.refresh(PROJECTS);
     }
 }
 
@@ -62,13 +61,14 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let can_write = app.can_write();
+    let me = super::home::me_str(app, "personId");
     let Some(net) = app.net.as_mut() else { return };
     net.get_once(TASKS, "/api/user/tasks");
     net.get_once(PROJECTS, "/api/user/projects");
     let loading = net.is_loading(TASKS) || net.is_loading(PROJECTS);
     let error = net.error(TASKS).or_else(|| net.error(PROJECTS)).map(str::to_owned);
 
-    let hits = results(net.data(TASKS), net.data(PROJECTS), &app.palette.query, can_write);
+    let hits = results(net.data(TASKS), net.data(PROJECTS), &app.palette.query, can_write, &me);
     let ctx = ui.ctx().clone();
 
     // Taken before the text field sees them: a single-line edit treats Enter
@@ -98,7 +98,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let modal = egui::Modal::new(egui::Id::new("palette"))
         .area(
             egui::Modal::default_area(egui::Id::new("palette"))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top)),
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top))
+                .fade_in(false),
         )
         .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
         .frame(
@@ -179,6 +180,9 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             app.task = None;
         }
         Target::Tab(tab) => {
+            if tab == Tab::Inbox {
+                super::inbox::open(super::inbox::View::Inbox);
+            }
             app.tab = tab;
             app.project = None;
             app.task = None;
@@ -195,7 +199,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
 /// Tasks, then projects, then pages. An empty query shows only the pages:
 /// the first six tasks of an unordered list answer nothing.
-fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_write: bool) -> Vec<Hit> {
+fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_write: bool, me: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     let typed = !query.trim().is_empty();
 
@@ -210,7 +214,10 @@ fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_wri
                 group: "Tasks",
                 title: str_at(t, "title").to_owned(),
                 context: str_at(t, "projectName").to_owned(),
-                status: Some(str_at(t, "status").to_owned()),
+                status: Some(
+                    super::home::live_state(t, str_at(t, "assigneePersonId") == me)
+                        .unwrap_or_else(|| plain_state(str_at(t, "status"))),
+                ),
                 target: Target::Task(str_at(t, "id").to_owned()),
             });
         }
@@ -219,17 +226,17 @@ fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_wri
                 group: "Projects",
                 title: str_at(p, "name").to_owned(),
                 context: String::new(),
-                status: Some(str_at(p, "status").to_owned()),
+                status: Some(plain_state(str_at(p, "status"))),
                 target: Target::Project(str_at(p, "id").to_owned()),
             });
         }
     }
 
     let mut pages = vec![
-        ("Home", Target::Tab(Tab::Home)),
-        ("My Tasks", Target::Tab(Tab::MyTasks)),
-        ("All Tasks", Target::Tab(Tab::AllTasks)),
-        ("Triage", Target::Tab(Tab::Triage)),
+        ("Inbox", Target::Tab(Tab::Inbox)),
+        ("My work", Target::Tab(Tab::MyTasks)),
+        ("Team", Target::Tab(Tab::Home)),
+        ("All tasks", Target::Tab(Tab::AllTasks)),
         ("Projects", Target::Tab(Tab::Projects)),
         ("Agents", Target::Tab(Tab::Agents)),
     ];
@@ -250,6 +257,10 @@ fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_wri
     hits
 }
 
+fn plain_state(status: &str) -> (String, c::Tone) {
+    (status_label(status).to_owned(), c::status_tone(status))
+}
+
 fn row(ui: &mut egui::Ui, hit: &Hit, lit: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), egui::Sense::click());
@@ -265,8 +276,8 @@ fn row(ui: &mut egui::Ui, hit: &Hit, lit: bool) -> egui::Response {
             .max_rect(rect.shrink2(egui::vec2(space::SM, 0.0)))
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if let Some(status) = &hit.status {
-        c::chip(&mut inner, status_label(status), c::status_tone(status), true);
+    if let Some((label, tone)) = &hit.status {
+        c::state(&mut inner, label, *tone);
         inner.add_space(space::SM);
     }
     inner.with_layout(Layout::left_to_right(Align::Center), |ui| {

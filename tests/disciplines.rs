@@ -218,7 +218,7 @@ async fn a_person_finishes_on_their_word_within_the_track(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "shipped is an engineering state");
 
     // Both start the work first. This test used to complete and hand off
-    // straight from `open`; since the transition table, `completed` and
+    // straight from `open`; since the transition table, `shipped` and
     // `handoff` are only reachable from `in_progress`, so the evidence gate
     // is exercised on the move it actually guards.
     for (t, id) in [(token.clone(), eng), (design_token.clone(), des)] {
@@ -226,33 +226,24 @@ async fn a_person_finishes_on_their_word_within_the_track(pool: PgPool) {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    // Completing needs nothing to point at.
-    let response = move_to(token.clone(), eng, serde_json::json!({ "status": "completed" })).await;
-    assert_eq!(response.status(), StatusCode::OK, "no PR, no reason, still completed");
-
-    // `done_at` is stamped at the track's terminal state and nowhere before.
-    let done_at: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT done_at FROM task WHERE id = $1")
-            .bind(eng).fetch_one(&pool).await.unwrap();
-    assert!(done_at.is_none(), "completed is mid-flow for engineering, so nothing is stamped");
-
+    // Shipping your own task needs nothing to point at.
     let response = move_to(token.clone(), eng, serde_json::json!({ "status": "shipped" })).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK, "no PR, no reason, still shipped");
     let done_at: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT done_at FROM task WHERE id = $1")
             .bind(eng).fetch_one(&pool).await.unwrap();
     assert!(done_at.is_some(), "shipped is where engineering ends");
 
-    // Design hands off without a Figma link, and its terminal is `completed`.
+    // Design hands off without a Figma link, and its terminal is `shipped`.
     let response = move_to(design_token.clone(), des, serde_json::json!({ "status": "handoff" })).await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let response = move_to(design_token, des, serde_json::json!({ "status": "completed" })).await;
+    let response = move_to(design_token, des, serde_json::json!({ "status": "shipped" })).await;
     assert_eq!(response.status(), StatusCode::OK);
     let done_at: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT done_at FROM task WHERE id = $1")
             .bind(des).fetch_one(&pool).await.unwrap();
-    assert!(done_at.is_some(), "completed is where design ends");
+    assert!(done_at.is_some(), "shipped is where design ends");
 }
 
 /// Shipping records a fact about production, so it is the one move anyone may
@@ -265,9 +256,16 @@ async fn anyone_ships_but_only_the_assignee_moves(pool: PgPool) {
     let state = acp_server::db::AppState { db: pool.clone() };
 
     let id = task(&pool, phase_id, "wire auth", Some(my_id)).await;
-    sqlx::query("UPDATE task SET status = 'completed' WHERE id = $1")
+    sqlx::query("UPDATE task SET status = 'in_progress' WHERE id = $1")
         .bind(id).execute(&pool).await.unwrap();
 
+    let response = acp_server::app::app(state.clone())
+        .oneshot(req("PATCH", &format!("/api/user/tasks/{id}"), &theirs,
+            Some(serde_json::json!({ "status": "shipped", "manualReason": "deployed from the console" })))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "a teammate ships on evidence, not a reason");
+
+    sqlx::query("INSERT INTO artifact (parent_type, parent_id, kind, url) VALUES ('task', $1, 'pr', 'https://github.com/a/b/pull/1')")
+        .bind(id).execute(&pool).await.unwrap();
     let response = acp_server::app::app(state.clone())
         .oneshot(req("PATCH", &format!("/api/user/tasks/{id}"), &theirs,
             Some(serde_json::json!({ "status": "shipped" })))).await.unwrap();

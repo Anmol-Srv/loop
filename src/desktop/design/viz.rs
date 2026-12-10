@@ -334,6 +334,7 @@ const CARET_W: f32 = 7.0;
 const CARET_H: f32 = 4.0;
 /// The gutter the caret sits in, so a label never crowds it.
 const CARET_COL: f32 = 14.0;
+const LEAD_DOT: f32 = 6.0;
 /// A popup is at least this wide whatever the control measured — a two-word
 /// filter should not open a two-word menu.
 const MENU_MIN_W: f32 = 180.0;
@@ -358,23 +359,32 @@ const TICK_STROKE: f32 = 2.0;
 /// `caret` is for the ones that open a menu. A toggle that draws a caret is
 /// promising a popup it does not have.
 pub fn filter(ui: &mut Ui, label: &str, active: bool, caret: bool) -> Response {
+    filter_with(ui, label, active, caret, false, None)
+}
+
+fn filter_with(ui: &mut Ui, label: &str, active: bool, caret: bool, quiet: bool, lead: Option<Color32>) -> Response {
     let font = egui::FontId::new(
         text::SMALL,
-        egui::FontFamily::Name(if active { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
+        egui::FontFamily::Name(if active && !quiet { theme::SEMIBOLD } else { theme::MEDIUM }.into()),
     );
     let ink = if active { colour::TEXT() } else { colour::TEXT_2() };
     let caret_w = if caret { CARET_COL } else { 0.0 };
+    let lead_w = if lead.is_some() { LEAD_DOT + space::XS } else { 0.0 };
     // Never wider than the space it is given: in a narrow properties rail a
     // long project name must truncate, not push the rail past the window.
-    let room = (ui.available_width() - space::MD * 2.0 - caret_w).max(space::XL);
+    let room = (ui.available_width() - space::MD * 2.0 - caret_w - lead_w).max(space::XL);
     let set = ui.spacing().interact_size.x;
-    let cap = if set >= size::PICKER_W { set - space::MD * 2.0 - caret_w } else { MAX_LABEL_W };
+    let cap = match (quiet, set >= size::PICKER_W) {
+        (true, _) => room,
+        (false, true) => set - space::MD * 2.0 - caret_w,
+        (false, false) => MAX_LABEL_W,
+    };
     let galley = truncated(ui, label, font, ink, cap.min(room));
     // `interact_size.x` is egui's own "narrowest an interactive widget may
     // be". Honouring it is what lets a form make every control in a row one
     // width by setting a single value in its scope, instead of each control
     // sizing to whatever its label happens to say.
-    let width = (galley.size().x + space::MD * 2.0 + caret_w).max(ui.spacing().interact_size.x);
+    let width = (galley.size().x + space::MD * 2.0 + caret_w + lead_w).max(ui.spacing().interact_size.x);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
     // Painted by hand, so it says what it is for the accessibility tree
     // itself: a screen reader, and the test harness that clicks by label,
@@ -384,42 +394,33 @@ pub fn filter(ui: &mut Ui, label: &str, active: bool, caret: bool) -> Response {
     });
     let response = motion::operable(ui, response, radius::SM as f32);
 
-    let fill = if active {
-        colour::SURFACE_HOVER()
+    let hot = response.hovered() || response.has_focus();
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let rest = if active && !quiet { colour::SURFACE_HOVER() } else { colour::TRANSPARENT() };
+    let fill = if open {
+        colour::SURFACE_ACTIVE()
     } else {
-        motion::hover_fill(
-            ui,
-            response.id.with("fill"),
-            response.hovered(),
-            colour::SURFACE(),
-            colour::SURFACE_HOVER(),
-        )
+        motion::hover_fill(ui, response.id.with("fill"), hot, rest, colour::SURFACE_HOVER())
+    };
+    // A value's words line up with a plain value's in the same column; its fill reaches into the gap before it.
+    let (face, x) = if quiet {
+        (rect.translate(Vec2::new(-space::SM, 0.0)), rect.left() + lead_w)
+    } else {
+        (rect, rect.left() + space::MD + lead_w)
     };
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, fill);
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(
-            1.0,
-            if active || response.hovered() {
-                colour::LINE_STRONG()
-            } else {
-                colour::LINE()
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    p.galley(
-        egui::pos2(rect.left() + space::MD, rect.center().y - galley.size().y / 2.0),
-        galley,
-        ink,
-    );
-    if caret {
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(face, radius::SM as f32, fill);
+    }
+    if let Some(dot) = lead {
+        p.circle_filled(egui::pos2(x - lead_w + LEAD_DOT / 2.0, rect.center().y), LEAD_DOT / 2.0, dot);
+    }
+    p.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    if caret && (!quiet || hot || open) {
         caret_at(
             p,
-            egui::pos2(rect.right() - space::SM - CARET_W / 2.0, rect.center().y),
-            if active { colour::TEXT() } else { colour::TEXT_MUTED() },
+            egui::pos2(face.right() - space::SM - CARET_W / 2.0, rect.center().y),
+            if hot || open { colour::TEXT_2() } else { colour::TEXT_FAINT() },
         );
     }
     if response.hovered() {
@@ -463,6 +464,14 @@ fn menu_frame() -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, colour::LINE()))
         .corner_radius(radius::MD)
         .inner_margin(egui::Margin::same(space::XS as i8))
+}
+
+fn grow_menu<R>(ctx: &egui::Context, shown: &Option<egui::InnerResponse<R>>, trigger: egui::Rect) {
+    let Some(r) = shown else { return };
+    let menu = r.response.rect;
+    let x = trigger.center().x.clamp(menu.left(), menu.right());
+    let origin = if menu.top() >= trigger.center().y { egui::pos2(x, menu.top()) } else { egui::pos2(x, menu.bottom()) };
+    super::motion::grow(ctx, r.response.layer_id, origin, 0.97, 0.15);
 }
 
 /// One row of a menu.
@@ -559,7 +568,7 @@ pub fn select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, any, options, slot, false)
+    select_styled(ui, any, options, slot, false, false, None)
 }
 
 /// A `select` whose resting label is the thing's current value, not a
@@ -575,7 +584,26 @@ pub fn value_select(
     options: &[(String, String)],
     slot: &mut Option<String>,
 ) -> Response {
-    select_styled(ui, current, options, slot, true)
+    select_styled(ui, current, options, slot, true, true, None)
+}
+
+pub fn dot_value_select(
+    ui: &mut Ui,
+    dot: Color32,
+    current: &str,
+    options: &[(String, String)],
+    slot: &mut Option<String>,
+) -> Response {
+    select_styled(ui, current, options, slot, true, true, Some(dot))
+}
+
+pub fn setting_select(
+    ui: &mut Ui,
+    current: &str,
+    options: &[(String, String)],
+    slot: &mut Option<String>,
+) -> Response {
+    select_styled(ui, current, options, slot, true, false, None)
 }
 
 fn select_styled(
@@ -584,6 +612,8 @@ fn select_styled(
     options: &[(String, String)],
     slot: &mut Option<String>,
     resting_is_value: bool,
+    quiet: bool,
+    lead: Option<Color32>,
 ) -> Response {
     let shown = slot
         .as_deref()
@@ -591,8 +621,8 @@ fn select_styled(
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| any.to_owned());
 
-    let response = filter(ui, &shown, slot.is_some() || resting_is_value, true);
-    egui::Popup::menu(&response)
+    let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet, lead);
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())
         .width(response.rect.width().max(MENU_MIN_W))
@@ -618,6 +648,7 @@ fn select_styled(
                 }
             }
         });
+    grow_menu(ui.ctx(), &menu, response.rect);
     response
 }
 
@@ -666,6 +697,7 @@ pub fn tag_picker(
     chosen: &mut Vec<String>,
     swatches: &[(&str, Color32)],
     default_swatch: usize,
+    quiet: bool,
 ) -> Option<NewTag> {
     let mut create = None;
     let mut drop: Option<usize> = None;
@@ -678,7 +710,7 @@ pub fn tag_picker(
             ui.spacing_mut().item_spacing = egui::vec2(space::XS, space::XS);
             // The control first: badges after it can wrap without moving the
             // popup out from under the pointer.
-            let trigger = filter(ui, add_label, false, true);
+            let trigger = filter_with(ui, add_label, false, true, quiet, None);
             for id in chosen.iter() {
                 if let Some(t) = options.iter().find(|t| t.id == id) {
                     if super::cards::removable_badge(ui, t.name, t.hue, t.ink) {
@@ -851,6 +883,7 @@ pub fn tag_picker(
                 ui.close();
             }
         });
+    grow_menu(ui.ctx(), &shown, trigger.rect);
     if shown.is_none() {
         ui.data_mut(|d| d.remove::<TagSearch>(state_id));
     }
@@ -873,30 +906,47 @@ const ACTION_MENU_W: f32 = 220.0;
 /// same menu a right-click on the thing's row opens. The dots are painted —
 /// the text face has no ellipsis on the midline, and the icon font's is a
 /// hairline at this size.
+pub fn icon_action(ui: &mut Ui, glyph: &str, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(HEIGHT), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let response = motion::operable(ui, response, radius::SM as f32);
+    let hot = response.hovered() || response.has_focus();
+    let fill = motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
+    let p = ui.painter();
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::SM as f32, fill);
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(text::HEADING),
+        if hot { colour::TEXT() } else { colour::TEXT_2() },
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.on_hover_text(label)
+}
+
 pub fn more(ui: &mut Ui, items: impl FnOnce(&mut Ui)) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(HEIGHT), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "More actions"));
     let response = motion::operable(ui, response, radius::SM as f32);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    // `w::secondary`'s three states, so it sits beside Edit as one of a set.
-    let hot = response.hovered() || response.has_focus() || open;
+    let hot = response.hovered() || response.has_focus();
     let fill = if open || response.is_pointer_button_down_on() {
-        colour::GLASS_ACTIVE()
-    } else if hot {
-        colour::GLASS_HOVER()
+        colour::SURFACE_ACTIVE()
     } else {
-        colour::GLASS()
+        motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER())
     };
     let p = ui.painter();
-    p.rect_filled(rect, radius::SM as f32, fill);
-    p.rect_stroke(
-        rect,
-        radius::SM as f32,
-        egui::Stroke::new(1.0, if hot { colour::EDGE_HI_HOVER() } else { colour::EDGE_MID() }),
-        egui::StrokeKind::Inside,
-    );
+    if fill != colour::TRANSPARENT() {
+        p.rect_filled(rect, radius::SM as f32, fill);
+    }
+    let ink = if hot || open { colour::TEXT() } else { colour::TEXT_2() };
     for dx in [-5.0, 0.0, 5.0] {
-        p.circle_filled(rect.center() + Vec2::new(dx, 0.0), 1.6, colour::TEXT());
+        p.circle_filled(rect.center() + Vec2::new(dx, 0.0), 1.6, ink);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -904,32 +954,37 @@ pub fn more(ui: &mut Ui, items: impl FnOnce(&mut Ui)) -> Response {
     let response =
         if open { response } else { response.on_hover_text("More actions \u{2014} or right-click any row") };
 
-    egui::Popup::menu(&response)
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::BOTTOM_END)
         .gap(space::XS)
         .frame(menu_frame())
         .width(ACTION_MENU_W)
         .show(|ui| menu_body(ui, items));
+    grow_menu(ui.ctx(), &menu, response.rect);
     response
 }
 
 /// The action menu, opened at the pointer by a right-click on `response`.
 /// True while it is open, so a row can stay lit under it.
 pub fn context_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::context_menu(response)
+    let menu = egui::Popup::context_menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(menu_frame())
         .width(ACTION_MENU_W)
-        .show(|ui| menu_body(ui, items))
-        .is_some()
+        .show(|ui| menu_body(ui, items));
+    if let Some(r) = &menu {
+        let corner = egui::Rect::from_min_size(r.response.rect.left_top(), egui::Vec2::ZERO);
+        grow_menu(&response.ctx, &menu, corner);
+    }
+    menu.is_some()
 }
 
 /// The action menu, opened under `response` by a click on it — a control
 /// that is itself a menu (a split button's caret, a chip that picks). Escape
 /// or a click outside closes it.
 pub fn click_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::menu(response)
+    let menu = egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(space::XS)
         .frame(menu_frame())
@@ -939,14 +994,15 @@ pub fn click_menu(response: &Response, items: impl FnOnce(&mut Ui)) -> bool {
                 ui.close();
             }
             menu_body(ui, items)
-        })
-        .is_some()
+        });
+    grow_menu(&response.ctx, &menu, response.rect);
+    menu.is_some()
 }
 
 /// `click_menu`, opening upward from `response` at `width` — for a control at
 /// the foot of the window, where a menu dropped below would fall off it.
 pub fn menu_above(response: &Response, width: f32, items: impl FnOnce(&mut Ui)) -> bool {
-    egui::Popup::menu(response)
+    let menu = egui::Popup::menu(response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::TOP_START)
         .gap(space::XS)
@@ -957,8 +1013,9 @@ pub fn menu_above(response: &Response, width: f32, items: impl FnOnce(&mut Ui)) 
                 ui.close();
             }
             menu_body(ui, items)
-        })
-        .is_some()
+        });
+    grow_menu(&response.ctx, &menu, response.rect);
+    menu.is_some()
 }
 
 fn menu_body(ui: &mut Ui, items: impl FnOnce(&mut Ui)) {
@@ -1331,9 +1388,9 @@ pub fn clear(ui: &mut Ui) -> Response {
 ///
 /// Returns the control's response, marked changed on the frame a date is
 /// picked or cleared, so a caller that saves on change can ask `changed()`.
-pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>) -> Response {
+pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>, quiet: bool) -> Response {
     let shown = value.map(|d| d.format("%-d %b %Y").to_string());
-    let mut response = filter(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true);
+    let mut response = filter_with(ui, shown.as_deref().unwrap_or(placeholder), value.is_some(), true, quiet, None);
 
     // Which month the popup is showing. Reset to the value (or today) each
     // time the control is opened, so it never opens on a month you paged to
@@ -1348,7 +1405,7 @@ pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>
         ui.ctx().data(|d| d.get_temp(month_id)).unwrap_or_else(|| first_of(value.unwrap_or(today)));
 
     let mut picked: Option<Option<NaiveDate>> = None;
-    egui::Popup::menu(&response)
+    let menu = egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(menu_frame())
         .width(DAY * 7.0)
@@ -1423,6 +1480,7 @@ pub fn date_picker(ui: &mut Ui, placeholder: &str, value: &mut Option<NaiveDate>
                 ui.close();
             }
         });
+    grow_menu(ui.ctx(), &menu, response.rect);
     ui.ctx().data_mut(|d| d.insert_temp(month_id, month));
 
     if let Some(new) = picked {
@@ -1536,17 +1594,7 @@ mod date_tests {
 /// None while it is still asking. Escape and clicking outside keep it.
 fn confirm_remove(ctx: &egui::Context, id: egui::Id, name: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = super::widgets::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 egui::RichText::new(format!("Remove the \u{201c}{name}\u{201d} label?"))
                     .size(text::CARD)

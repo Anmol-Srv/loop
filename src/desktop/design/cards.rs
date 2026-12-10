@@ -73,17 +73,28 @@ pub fn status_tone(status: &str) -> Tone {
 /// A tinted chip. `dot` prepends a filled circle in the text colour, which is
 /// how a status reads as a status rather than a label.
 pub fn chip(ui: &mut Ui, label: &str, tone: Tone, dot: bool) -> Response {
-    paint_chip(ui, label, tone.colours(), dot)
+    if dot {
+        return state(ui, label, tone);
+    }
+    let (fill, _, fg) = tone.colours();
+    paint_chip(ui, label, (fill, Color32::TRANSPARENT, fg), false)
 }
 
 pub fn priority(ui: &mut Ui, p: i64) -> Response {
     let ink = match p {
         0 => colour::DANGER(),
         1 => colour::WARN(),
-        2 => colour::TEXT_MUTED(),
-        _ => colour::TEXT_FAINT(),
+        _ => return ui.allocate_response(Vec2::ZERO, Sense::hover()),
     };
-    paint_chip(ui, &format!("P{p}"), (Color32::TRANSPARENT, colour::LINE(), ink), false)
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("P{p}"))
+                .size(text::CAPTION)
+                .family(egui::FontFamily::Name(super::theme::BOLD.into()))
+                .color(ink),
+        )
+        .selectable(false),
+    )
 }
 
 pub fn state(ui: &mut Ui, label: &str, tone: Tone) -> Response {
@@ -100,9 +111,22 @@ pub fn state(ui: &mut Ui, label: &str, tone: Tone) -> Response {
     response
 }
 
+pub fn status_dot(ui: &mut Ui, status: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 18.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.0, status_colour(status));
+}
+
+pub fn status_colour(status: &str) -> egui::Color32 {
+    status_tone(status).colours().2
+}
+
+pub fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 pub fn discipline(ui: &mut Ui, discipline: &str) -> Response {
-    let (_, _, ink) = discipline_tone(discipline).colours();
-    ui.add(egui::Label::new(RichText::new(discipline).size(text::SMALL).color(ink)).truncate().selectable(false))
+    ui.add(egui::Label::new(RichText::new(sentence(discipline)).size(text::SMALL).color(colour::TEXT_2())).truncate().selectable(false))
 }
 
 pub fn blocked(ui: &mut Ui) -> Response {

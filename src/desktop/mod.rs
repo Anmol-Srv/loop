@@ -6,6 +6,7 @@
 pub mod design;
 pub mod menu;
 pub mod net;
+pub mod notify;
 pub mod views;
 
 // One credential store, shared with the CLI.
@@ -14,10 +15,10 @@ use net::Net;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Tab {
+    Inbox,
     Home,
     MyTasks,
     AllTasks,
-    Triage,
     Projects,
     Agents,
     Todo,
@@ -42,6 +43,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         design::theme::install(&cc.egui_ctx);
         menu::install(&cc.egui_ctx, views::chrome::VERSION);
+        notify::listen(cc.egui_ctx.clone());
         // The type scale is tuned for a comfortable reading size on a Mac's
         // scaled display, where egui's default points come out small. This is
         // one knob instead of nudging every token.
@@ -49,7 +51,7 @@ impl App {
 
         let mut app = Self {
             net: None,
-            tab: Tab::Home,
+            tab: Tab::Inbox,
             project: None,
             task: None,
             scopes: Vec::new(),
@@ -101,17 +103,18 @@ impl App {
         // the login screen — its account has no password. Stay put and show
         // where to reconnect it instead of a login it cannot pass.
         if w.private && w.token.is_none() {
-            views::settings::open_section(&mut self.settings, views::settings::Section::Workspaces);
-            design::widgets::toast(ctx, format!("{} needs reconnecting \u{2014} see Settings \u{203a} Workspaces.", w.name), true);
+            views::settings::open_section(self, views::settings::Section::Account);
+            design::widgets::toast(ctx, format!("{} needs reconnecting \u{2014} see Settings \u{203a} Account.", w.name), true);
             return;
         }
+        let from = creds::active().filter(|a| a.token.is_some() && a.server != w.server);
         if let Err(e) = creds::activate(w) {
             views::chrome::switch_failed(ctx, &e);
             return;
         }
         self.net = None;
         self.scopes.clear();
-        self.tab = Tab::Home;
+        self.tab = Tab::Inbox;
         self.project = None;
         self.task = None;
         self.board = views::board::State::default();
@@ -122,7 +125,10 @@ impl App {
         design::theme::reset_page_state(ctx);
         match &w.token {
             Some(token) => self.connect(token.clone(), ctx),
-            None => self.login.server = w.server.clone(),
+            None => {
+                self.login.server = w.server.clone();
+                self.login.back = from;
+            }
         }
     }
 
@@ -136,7 +142,7 @@ impl App {
         self.board = views::board::State::default();
         let mut login = views::login::State::default();
         login.server.clear();
-        login.adding = true;
+        login.back = creds::active().filter(|w| w.token.is_some());
         self.login = login;
     }
 

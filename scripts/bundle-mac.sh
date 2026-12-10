@@ -56,6 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>acp-app</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSUserNotificationAlertStyle</key><string>alert</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <!-- A window app, not a background agent. -->
   <key>LSUIElement</key><false/>

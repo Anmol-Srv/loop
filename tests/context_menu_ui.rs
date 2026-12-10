@@ -212,10 +212,10 @@ fn delete_is_greyed_with_the_reason_without_the_right() {
 }
 
 #[test]
-fn archive_from_a_home_row_asks_first() {
+fn archive_from_a_task_row_asks_first() {
     let app = RefCell::new(None);
     let f = fixtures(true);
-    let mut p = page(&app, &f, Tab::Home, None, None, 1440.0, false);
+    let mut p = page(&app, &f, Tab::MyTasks, None, None, 1440.0, false);
     p.right_click(TITLE);
     for item in TASK_ITEMS {
         assert!(p.has(item), "{item} is on the row's menu");
@@ -290,11 +290,36 @@ fn renders() {
         drop(p);
 
         let app = RefCell::new(None);
-        let mut p = page(&app, &f, Tab::Home, None, None, width, true);
+        let mut p = page(&app, &f, Tab::MyTasks, None, None, width, true);
         p.right_click(TITLE);
         p.harness.get_by_label("Hand off to").hover();
         p.steps(4);
-        save(&mut p, "home-task-row-menu", label);
+        save(&mut p, "task-row-menu", label);
+        p.harness.key_press(egui::Key::Escape);
+        p.steps(3);
+        for n in 0..2 {
+            p.harness.get_all_by_label("Select").nth(n).unwrap().click();
+            p.steps(3);
+        }
+        save(&mut p, "bulk-selection", label);
+        p.right_click(TITLE);
+        p.harness.get_all_by_label("Status").last().unwrap().hover();
+        p.steps(4);
+        save(&mut p, "bulk-menu", label);
+        p.harness.key_press(egui::Key::Escape);
+        p.steps(3);
+        p.item("Priority").unwrap().click();
+        p.steps(3);
+        p.item("P0").unwrap().click();
+        p.steps(1);
+        for n in 0..2 {
+            let mut t = task(n, if n == 0 { TITLE } else { "Saved cards on the sheet" }, if n == 0 { "in_progress" } else { "open" });
+            t["priority"] = json!(0);
+            let id = t["id"].as_str().unwrap().to_owned();
+            p.app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().seed(&format!("bulk:task:{id}"), t);
+        }
+        p.steps(4);
+        save(&mut p, "bulk-toast", label);
         drop(p);
 
         let app = RefCell::new(None);
@@ -313,4 +338,86 @@ fn renders() {
         p.steps(60);
         save(&mut p, "disabled-with-reason", label);
     }
+}
+
+#[test]
+fn ticked_rows_share_one_bar_and_one_menu() {
+    let app = RefCell::new(None);
+    let f = fixtures(true);
+    let mut p = page(&app, &f, Tab::MyTasks, None, None, 1440.0, false);
+    for n in 0..2 {
+        p.harness.get_all_by_label("Select").nth(n).unwrap().click();
+        p.steps(3);
+    }
+    assert!(p.has("2 selected"));
+
+    p.right_click(TITLE);
+    assert!(p.harness.query_by_label("Copy title").is_none(), "the selection's menu, not the row's");
+    assert!(p.harness.query_all_by_label("Assignee").count() >= 2, "on the bar and in the menu");
+    p.harness.key_press(egui::Key::Escape);
+    p.steps(3);
+    assert!(p.has("2 selected"), "Esc on the menu closes only the menu");
+
+    p.item("Priority").unwrap().click();
+    p.steps(3);
+    p.item("P0").unwrap().click();
+    p.steps(1);
+    {
+        let app = p.app.borrow();
+        let mine = app.as_ref().unwrap().net.as_ref().unwrap().data("mytasks:mine").unwrap().clone();
+        let at_p0 = mine.as_array().unwrap().iter().filter(|t| t["priority"] == json!(0)).count();
+        assert_eq!(at_p0, 2, "both rows change before the server answers");
+    }
+    for n in 0..2 {
+        let mut t = task(n, if n == 0 { TITLE } else { "Saved cards on the sheet" }, if n == 0 { "in_progress" } else { "open" });
+        t["priority"] = json!(0);
+        let id = t["id"].as_str().unwrap().to_owned();
+        p.app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().seed(&format!("bulk:task:{id}"), t);
+    }
+    p.steps(1);
+    assert!(p.harness.query_by_label_contains("Set 2 tasks to P0.").is_some());
+    assert!(p.harness.query_by_label("Undo").is_some());
+
+    p.harness.key_press(egui::Key::Escape);
+    p.steps(3);
+    assert!(!p.has("2 selected"), "Esc clears the selection");
+}
+
+#[test]
+fn archiving_a_task_an_agent_holds_asks_to_take_it_back_first() {
+    let mut held = task(0, TITLE, "in_progress");
+    held["delegate"] = json!({"id": "99999999-0000-0000-0000-000000000001", "name": "Hermes", "state": "working"});
+    let free = task(1, "Saved cards on the sheet", "open");
+    let mut f = fixtures(true);
+    f.retain(|(k, _)| k != "mytasks:mine");
+    f.push(("mytasks:mine".into(), json!([held.clone(), free.clone()])));
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::MyTasks, None, None, 1440.0, false);
+    for n in 0..2 {
+        p.harness.get_all_by_label("Select").nth(n).unwrap().click();
+        p.steps(3);
+    }
+    p.item("Archive").unwrap().click();
+    p.steps(3);
+    let ask = format!("Take \u{201c}{TITLE}\u{201d} back from Hermes and archive it?");
+    assert!(p.has(&ask));
+    p.item("Take back and archive").unwrap().click();
+    p.steps(1);
+
+    let seed = |p: &mut Page<'_>, t: &Value| {
+        let id = t["id"].as_str().unwrap().to_owned();
+        p.app.borrow_mut().as_mut().unwrap().net.as_mut().unwrap().seed(&format!("bulk:task:{id}"), t.clone());
+    };
+    let mut back = held.clone();
+    back["delegate"] = Value::Null;
+    seed(&mut p, &back);
+    let mut gone = free.clone();
+    gone["archivedAt"] = json!(ago(0));
+    seed(&mut p, &gone);
+    p.steps(1);
+    assert!(!p.has(&ask));
+    back["archivedAt"] = json!(ago(0));
+    seed(&mut p, &back);
+    p.steps(1);
+    assert!(p.harness.query_by_label_contains("Archived 2 tasks.").is_some(), "taken back, then archived with the other");
 }

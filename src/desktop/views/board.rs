@@ -22,15 +22,15 @@ use chrono::{DateTime, Utc};
 use egui::RichText;
 use serde_json::{json, Value};
 
+use super::bulk::{self, Do, Kit, Sel};
 use super::menus::{project_items, task_items, Pick, Viewer};
 use super::projects::{
     health, label_badge, label_picker, owned, parse_date, relative_day, Health,
     DEFAULT_PRIORITY, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROJECTS_KEY, PROJECT_STATUSES, PROSE_W,
 };
 use crate::desktop::design::table::{self, Col};
-use crate::desktop::design::tokens::discipline_colour;
 use crate::desktop::design::{
-    avatar, cards as c, colour, glyph, motion, radius, shell, size, space, status_label, text, theme,
+    agent as face, avatar, cards as c, colour, glyph, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
 };
 use crate::desktop::net::{memo, Net};
@@ -39,7 +39,6 @@ use crate::desktop::App;
 /// The usual order of the flow. Anything the server reports that is not in
 /// here keeps its own order, after these — a new discipline should appear
 /// rather than vanish because this list has not caught up.
-const FLOW_ORDER: [&str; 3] = ["design", "frontend", "backend"];
 
 /// Where an Add task's reply is collected. Under `board:` so the invalidation
 /// that follows a success drops the reply along with the stale list.
@@ -139,8 +138,6 @@ struct Page {
     notice: Option<String>,
     /// A remove that failed for a reason other than the link being gone.
     resource_error: Option<String>,
-    /// The task table shows the archived tasks instead.
-    archived: bool,
     /// The open add-or-edit repository form.
     repo_form: Option<RepoForm>,
     /// The repository whose Remove is waiting on a yes.
@@ -214,9 +211,8 @@ const KINDS: [(&str, &str, &str); 4] = [
     ("link", "Link", "https://\u{2026}"),
 ];
 
-/// The task table's three slices. Open work is the default: it is what someone
-/// opening a project is there to chase.
-const TABS: [&str; 3] = ["Open work", "Finished", "All"];
+const TABS: [&str; 4] = ["Open work", "Finished", "All", "Archived"];
+const ARCHIVED_TAB: usize = 3;
 
 /// The rail's progress bar. Short: it sits beside "2 of 6 done" in a value
 /// column about 140 wide.
@@ -296,22 +292,18 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     // A finished Add task: the list here, the flow strip, the sidebar counts
     // and both personal lists all hold a board without it.
     if net.data(ADD_KEY).is_some() {
-        net.invalidate_prefix("board:");
-        net.invalidate("home");
-        net.invalidate(super::chrome::COUNTS);
-        net.invalidate_prefix("task:");
-        net.invalidate_prefix("mytasks");
+        net.invalidate(ADD_KEY);
+        after_archive(net);
         app.board.adding = None;
     }
     let net = app.net.as_mut().unwrap();
 
     net.get_once(&keys.detail, &keys.detail_path);
     net.get_once(&keys.flow, &format!("/api/user/projects/{project_id}/flow"));
-    let tasks_key = if page.archived { keys.archived.clone() } else { keys.tasks.clone() };
+    let archived_tab = page.tab == ARCHIVED_TAB;
+    let tasks_key = if archived_tab { keys.archived.clone() } else { keys.tasks.clone() };
     net.get_once(&keys.tasks, &format!("/api/user/tasks?projectId={project_id}"));
-    if page.archived {
-        net.get_once(&keys.archived, &format!("/api/user/tasks?projectId={project_id}&archived=true"));
-    }
+    net.get_once(&keys.archived, &format!("/api/user/tasks?projectId={project_id}&archived=true"));
     net.get_once(&keys.artifacts, &keys.artifacts_path);
     // The assignee picker wants names and departments. Same key the list
     // screen fills, so arriving from it costs nothing.
@@ -329,9 +321,10 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
         sort_tasks(&mut tasks);
         tasks
     });
-    // The rail's people are the live work, whichever list the table shows.
-    let live_list = if page.archived { array(net.data(&keys.tasks)) } else { Vec::new() };
-    let live: &[Value] = if page.archived { &live_list } else { &tasks };
+    let live_reply = net.shared(&keys.tasks);
+    let live: &[Value] = live_reply.as_deref().and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let archived_reply = net.shared(&keys.archived);
+    let archived_count = archived_reply.as_deref().and_then(Value::as_array).map_or(0, Vec::len);
     let tasks_loading = net.is_loading(&tasks_key);
     let tasks_error = net.error(&tasks_key).map(str::to_string);
     let add_error = net.error(ADD_KEY).map(str::to_string);
@@ -361,6 +354,12 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     let mut back = false;
     let mut open_task: Option<String> = None;
     let mut task_pick: Option<(Value, Pick)> = None;
+    let sel_key = format!("project:{project_id}");
+    let picking = can_write && !archived_tab;
+    let mut sel = Sel::load(ui.ctx(), &sel_key);
+    sel.escape(ui.ctx());
+    let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(net));
+    let mut bulk_do: Option<Do> = None;
     let mut requests: Vec<Request> = Vec::new();
     let repo_busy = net.is_loading(&keys.repo);
 
@@ -373,7 +372,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     // A label made from the rail: it exists now, so it joins the set.
     if let Some(label) = net.data(&keys.new_label).cloned() {
         net.invalidate(&keys.new_label);
-        net.invalidate(LABELS_KEY);
+        super::projects::add_label(net, &label);
         let mut picked: Vec<String> = page.labels.clone().unwrap_or_else(|| {
             array(head.get("labels")).iter().map(|l| str_at(l, "id").to_owned()).collect()
         });
@@ -407,6 +406,16 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             let requests: &mut Vec<Request> = &mut requests;
             if part == shell::Part::Header {
                 headline(ui, head, page, can_write, patching, requests, &mut ask);
+                if !form_open {
+                    shell::toolbar_trailing(ui, |ui| {
+                        let r = w::icon_button(ui, egui_phosphor::regular::PLUS, "Add task", w::Emphasis::Primary, can_write);
+                        if !can_write {
+                            r.on_disabled_hover_text("Needs write access.");
+                        } else if r.clicked() {
+                            start_add = true;
+                        }
+                    });
+                }
                 // Under the title, where the task page says it: the edit that
                 // prompted it is usually right here.
                 if let Some(err) = &patch_error {
@@ -435,55 +444,37 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 w::error(ui, err);
             }
 
-            shell::divider(ui);
-            resources(
-                ui,
-                project_id,
-                artifacts.map(Vec::as_slice),
-                artifacts_error.as_deref(),
-                page,
-                can_write,
-                attaching,
-                attach_error.as_deref(),
-                requests,
-            );
+            let no_links = artifacts.is_some_and(|a| a.is_empty());
+            if !(no_links && page.attach.is_none() && page.resource_error.is_none() && artifacts_error.is_none()) {
+                shell::divider(ui);
+                resources(
+                    ui,
+                    project_id,
+                    artifacts.map(Vec::as_slice),
+                    artifacts_error.as_deref(),
+                    page,
+                    can_write,
+                    attaching,
+                    attach_error.as_deref(),
+                    requests,
+                );
+            }
+
+            if !(array(head.get("repos")).is_empty() && page.repo_form.is_none() && page.repo_error.is_none()) {
+                shell::divider(ui);
+                repos(ui, project_id, head, page, can_write, repo_busy, requests);
+            }
 
             shell::divider(ui);
-            repos(ui, project_id, head, page, can_write, repo_busy, requests);
-
-            shell::divider(ui);
-            let finished = tasks.iter().filter(|t| is_finished(t)).count();
-            let counts = [tasks.len() - finished, finished, tasks.len()];
-            // The button lives in the heading's trailing slot rather than under
-            // the table: the thing you add to is named right there.
-            shell::section_count_with(ui, "Tasks", tasks.len(), |ui| {
-                // While the form is open the button would only re-open it.
-                if !form_open {
-                    let r = w::primary(ui, "Add task", can_write);
-                    if !can_write {
-                        r.on_disabled_hover_text("Needs write access.");
-                    } else if r.clicked() {
-                        start_add = true;
-                    }
+            let finished = live.iter().filter(|t| is_finished(t)).count();
+            let counts = [live.len() - finished, finished, live.len(), archived_count];
+            if !live.is_empty() || archived_count > 0 || archived_tab {
+                let labels: Vec<String> = TABS.iter().zip(counts).map(|(l, n)| format!("{l} {n}")).collect();
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                if let Some(i) = c::tabs(ui, &refs, page.tab) {
+                    page.tab = i;
                 }
-            });
-            // The archived toggle sits at the tabs' far end: it swaps the
-            // list the tabs slice rather than being a fourth slice of it.
-            ui.horizontal(|ui| {
-                if !tasks.is_empty() {
-                    let labels: Vec<String> =
-                        TABS.iter().zip(counts).map(|(l, n)| format!("{l} {n}")).collect();
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    if let Some(i) = c::tabs(ui, &refs, page.tab) {
-                        page.tab = i;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if viz::filter(ui, "Archived", page.archived, false).clicked() {
-                        page.archived = !page.archived;
-                    }
-                });
-            });
+            }
 
             if let Some(draft) = app.board.adding.as_mut() {
                 add_outcome = add_form(ui, draft, &members, posting, add_error.as_deref());
@@ -503,7 +494,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             } else if tasks.is_empty() {
                 if tasks_loading {
                     w::loading(ui, "Loading tasks");
-                } else if page.archived {
+                } else if archived_tab {
                     w::empty(ui, "No archived tasks.", "Tasks archived from this project show here.");
                 } else if !form_open {
                     w::empty(
@@ -520,7 +511,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 };
                 w::empty(ui, what, next);
             } else {
-                table(ui, &shown, &viewer, &mut open_task, &mut task_pick);
+                bulk_do = table(ui, &shown, &viewer, &mut open_task, &mut task_pick, picking.then_some(&mut sel), kit.as_ref());
                 ui.add_space(space::XXL);
             }
         },
@@ -533,11 +524,10 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
                 ui,
                 head,
                 page,
-                live,
                 &all_labels,
                 label_error.as_deref(),
                 (done, total),
-                flow.as_deref(),
+                artifacts.is_some_and(|a| a.is_empty()),
                 can_write,
                 requests,
             );
@@ -568,6 +558,17 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
     let net = app.net.as_mut().unwrap();
     if let Some((t, pick)) = task_pick {
         app.board.tasks.pick(net, &t, pick);
+    }
+    match (bulk_do, &kit) {
+        (Some(Do::Clear), _) => sel.ids.clear(),
+        (Some(d), Some(kit)) => {
+            let chosen: Vec<&Value> = tasks.iter().filter(|t| sel.has(str_at(t, "id"))).collect();
+            bulk::apply(ui.ctx(), net, &chosen, &d, &viewer, kit);
+        }
+        _ => {}
+    }
+    if picking {
+        sel.store(ui.ctx(), &sel_key);
     }
     if let Some(body) = submit {
         // Drop a previous attempt's error, so the banner belongs to this one.
@@ -632,9 +633,9 @@ fn settle(net: &mut Net, keys: &Keys, page: &mut Page) {
             Some(Ok(reply)) => {
                 net.invalidate(&keys.patch);
                 // The list's rows and Home's projects carry these same fields.
-                net.invalidate(PROJECTS_KEY);
-                net.invalidate("home");
-                net.invalidate(super::chrome::COUNTS);
+                net.refresh(PROJECTS_KEY);
+                net.refresh("home");
+                net.refresh(super::chrome::COUNTS);
                 page.editing = None;
                 page.notice = Some(if str_at(&reply, "status") == "proposed" {
                     "Sent for approval \u{2014} it changes once someone signs off.".to_owned()
@@ -654,12 +655,12 @@ fn settle(net: &mut Net, keys: &Keys, page: &mut Page) {
     }
     if net.data(&keys.attach).is_some() {
         net.invalidate(&keys.attach);
-        net.invalidate(&keys.artifacts);
+        net.refresh(&keys.artifacts);
         page.attach = None;
     }
     if let Some(result) = net.peek(&keys.remove).cloned() {
         net.invalidate(&keys.remove);
-        net.invalidate(&keys.artifacts);
+        net.refresh(&keys.artifacts);
         page.removing = None;
         // A second Remove of the same link is a 404 that says so; the list
         // refresh already tells the truth, so that one is not an error.
@@ -756,9 +757,6 @@ fn headline(
     let mut pick = None;
     shell::toolbar_trailing(ui, |ui| {
         viz::more(ui, |ui| pick = project_items(ui, head, can_write, false));
-        if can_write && w::ghost(ui, "Edit").on_hover_text("Edit name and description").clicked() {
-            edit = true;
-        }
     });
     let title = ui.add(
         egui::Label::new(
@@ -772,8 +770,11 @@ fn headline(
     );
     shell::title_seen(ui, title.rect);
     viz::context_menu(&title, |ui| pick = project_items(ui, head, can_write, false));
-    if let Some(Pick::Act(act)) = pick {
-        *ask = Some(project_ask(head, act));
+    edit |= can_write && title.double_clicked();
+    match pick {
+        Some(Pick::Act(act)) => *ask = Some(project_ask(head, act)),
+        Some(Pick::Edit) => edit = true,
+        _ => {}
     }
     if edit {
         let description = str_at(head, "description");
@@ -798,11 +799,10 @@ fn rail(
     ui: &mut egui::Ui,
     head: &Value,
     page: &mut Page,
-    tasks: &[Value],
     all_labels: &[Value],
     label_error: Option<&str>,
     (done, total): (i64, i64),
-    flow: Option<&Value>,
+    no_links: bool,
     can_write: bool,
     requests: &mut Vec<Request>,
 ) {
@@ -817,7 +817,7 @@ fn rail(
         let options: Vec<(String, String)> =
             owned(&PROJECT_STATUSES).into_iter().filter(|(v, _)| v != status).collect();
         let mut slot = None;
-        viz::value_select(ui, status_label(status), &options, &mut slot);
+        viz::dot_value_select(ui, c::status_colour(status), status_label(status), &options, &mut slot);
         if let Some(next) = slot {
             requests.push(Request::Patch(json!({ "status": next })));
         }
@@ -862,7 +862,7 @@ fn rail(
         }
         let mut picked = chosen.clone();
         ui.vertical(|ui| {
-            if let Some(body) = label_picker(ui, "Add labels", all_labels, &mut picked) {
+            if let Some(body) = label_picker(ui, "Add labels", all_labels, &mut picked, true) {
                 requests.push(Request::NewLabel(body));
             }
             if let Some(err) = label_error {
@@ -880,86 +880,26 @@ fn rail(
             faint(ui, "No tasks yet");
             return;
         }
-        let split = flow.map(flow_columns).unwrap_or_default();
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = space::XXS;
-            ui.horizontal(|ui| {
-                ui.set_min_height(size::CONTROL);
-                ui.spacing_mut().item_spacing.x = space::SM;
-                w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::ACCENT());
-                value(ui, &format!("{done} of {total} done"));
-            });
-            if split.len() > 1 {
-                for d in &split {
-                    let name = str_at(d, "discipline");
-                    let font = egui::FontId::proportional(text::SMALL);
-                    let mut line = egui::text::LayoutJob::default();
-                    line.append(name, 0.0, egui::TextFormat::simple(font.clone(), discipline_colour(name)));
-                    line.append(
-                        &format!("{} of {}", num_at(d, "done"), num_at(d, "total")),
-                        space::XS,
-                        egui::TextFormat::simple(font, colour::TEXT_MUTED()),
-                    );
-                    ui.label(line);
-                }
-            }
+        ui.horizontal(|ui| {
+            ui.set_min_height(size::CONTROL);
+            ui.spacing_mut().item_spacing.x = space::SM;
+            w::progress(ui, fraction(done, total), RAIL_BAR_W, colour::INFO());
+            value(ui, &format!("{done} of {total} done"));
         });
     });
 
-    // One row per person holding work here, busiest first. A stack of
-    // overlapping faces made the initials collide into one smear; a name and
-    // what they still have open is what the row is for.
-    let mut people: Vec<(&str, &str, usize)> = Vec::new();
-    for t in tasks {
-        let who = str_at(t, "assigneeName");
-        if who.is_empty() {
-            continue;
-        }
-        let open = usize::from(!is_finished(t));
-        match people.iter_mut().find(|(n, _, _)| *n == who) {
-            Some((_, _, n)) => *n += open,
-            None => people.push((who, email_or(t, who), open)),
-        }
-    }
-    people.sort_by(|a, b| b.2.cmp(&a.2));
-    shell::property(ui, "People", |ui| {
-        if people.is_empty() {
-            faint(ui, "Nobody yet");
-            return;
-        }
-        ui.vertical(|ui| {
-            for (who, seed, open) in &people {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(size::CONTROL);
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    avatar::small(ui, seed, size::AVATAR_SM);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let note = if *open == 0 { "all done".to_owned() } else { format!("{open} open") };
-                        faint(ui, &note);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(*who).size(text::SMALL).color(colour::TEXT()),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    });
-                });
+    if can_write && no_links && page.attach.is_none() {
+        shell::property(ui, "Resources", |ui| {
+            if w::link(ui, "+ Add link").clicked() {
+                page.attach = Some(Attach::default());
             }
         });
-    });
-
-    let key = str_at(head, "key");
-    if !key.is_empty() {
-        shell::property(ui, "Key", |ui| {
-            ui.add(egui::Label::new(RichText::new(key).monospace().size(text::CAPTION).color(colour::TEXT_FAINT())).truncate())
-                .on_hover_text(key);
-        });
     }
-    if let Some((relative, absolute)) = created(str_at(head, "createdAt")) {
-        shell::property(ui, "Created", |ui| {
-            value(ui, &relative).on_hover_text(absolute);
+    if can_write && array(head.get("repos")).is_empty() && page.repo_form.is_none() {
+        shell::property(ui, "Repository", |ui| {
+            if w::link(ui, "+ Add repository").on_hover_text("Where this project\u{2019}s code lives, so an agent knows where to work").clicked() {
+                page.repo_form = Some(RepoForm::default());
+            }
         });
     }
 }
@@ -988,7 +928,7 @@ fn date_row(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = space::XXS;
             let mut value = parse_date(str_at(head, slot.field()));
-            if viz::date_picker(ui, "Not set", &mut value).changed() {
+            if viz::date_picker(ui, "Not set", &mut value, true).changed() {
                 let v = value.map_or(Value::Null, |d| Value::String(d.to_string()));
                 requests.push(Request::Patch(json!({ slot.field(): v })));
             }
@@ -1367,9 +1307,10 @@ fn repo_row(ui: &mut egui::Ui, row: &Value, page: &mut Page, can_write: bool, bu
                 egui::FontId::proportional(text::SMALL),
                 colour::TEXT_MUTED(),
             );
-            let (l, _) = ui.allocate_exact_size(egui::vec2(12.0, size::CONTROL), egui::Sense::hover());
+            let (l, lock) = ui.allocate_exact_size(egui::vec2(12.0, size::CONTROL), egui::Sense::hover());
             glyph::lock(ui.painter(), egui::pos2(l.center().x, mid), 10.0, colour::TEXT_MUTED());
-            ui.label(RichText::new("Only you see this").size(text::CAPTION).color(colour::TEXT_MUTED()));
+            lock.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, face::PRIVATE));
+            lock.on_hover_text(face::PRIVATE);
             field
         })
         .inner;
@@ -1449,30 +1390,6 @@ fn value(ui: &mut egui::Ui, s: &str) -> egui::Response {
     ui.label(RichText::new(s).size(text::SMALL).color(colour::TEXT()))
 }
 
-/// "3 days ago", with the absolute date for the hover.
-///
-/// Wordier than `age`, on purpose: a chip repeated down forty rows wants
-/// `3d`, a fact you read once wants the sentence.
-fn created(ts: &str) -> Option<(String, String)> {
-    let then = DateTime::parse_from_rfc3339(ts).ok()?.with_timezone(&Utc);
-    let secs = (Utc::now() - then).num_seconds().max(0);
-    let relative = match secs {
-        s if s < 3600 => "just now".to_owned(),
-        s if s < 86_400 => units(s / 3600, "hour"),
-        s if s < 2_592_000 => units(s / 86_400, "day"),
-        s => units(s / 2_592_000, "month"),
-    };
-    Some((relative, then.format("%-d %B %Y, %H:%M UTC").to_string()))
-}
-
-fn units(n: i64, unit: &str) -> String {
-    if n == 1 {
-        format!("1 {unit} ago")
-    } else {
-        format!("{n} {unit}s ago")
-    }
-}
-
 /// The description, as prose.
 ///
 /// Held to `PROSE_W` rather than the content width: the page is 1080 wide and
@@ -1491,23 +1408,6 @@ fn description(ui: &mut egui::Ui, body: &str) {
     });
 }
 
-/// The disciplines of a flow that have any work, in the usual order.
-fn flow_columns(flow: &Value) -> Vec<&Value> {
-    let mut columns: Vec<&Value> = flow
-        .get("disciplines")
-        .and_then(Value::as_array)
-        .map(|d| d.iter().filter(|d| num_at(d, "total") > 0).collect())
-        .unwrap_or_default();
-    // Usual order first, then whatever else the server reports.
-    columns.sort_by_key(|d| {
-        FLOW_ORDER
-            .iter()
-            .position(|o| *o == str_at(d, "discipline"))
-            .unwrap_or(FLOW_ORDER.len())
-    });
-    columns
-}
-
 // --------------------------------------------------------------------- table
 
 /// The project's tasks, on the shared table — so a task row is the same row
@@ -1518,36 +1418,81 @@ fn table(
     viewer: &Viewer,
     open: &mut Option<String>,
     picked: &mut Option<(Value, Pick)>,
-) {
+    mut sel: Option<&mut Sel>,
+    kit: Option<&Kit>,
+) -> Option<Do> {
+    let id_of = |i: usize| str_at(rows[i], "id");
+    let order: Vec<&str> = (0..rows.len()).map(id_of).collect();
+    let chosen: Vec<&Value> = match sel.as_deref() {
+        Some(s) => rows.iter().copied().filter(|t| s.has(str_at(t, "id"))).collect(),
+        None => Vec::new(),
+    };
+    let hov = table::hovered(ui, TABLE).filter(|i| *i < rows.len());
+    let any = !chosen.is_empty();
+    let mut ticked: Option<usize> = None;
+    let mut asked: Option<Do> = None;
+    let s = sel.as_deref();
     let clicked = table::show_with_menu(
         ui,
         TABLE,
         &COLS,
         rows.len(),
-        |row, i| task_row(row, rows[i]),
-        |ui, i| {
-            if let Some(pick) = task_items(ui, rows[i], viewer, true) {
-                *picked = Some((rows[i].clone(), pick));
+        |row, i| {
+            let tick = s.map(|s| (s.has(id_of(i)), any || hov == Some(i)));
+            if task_row(row, rows[i], &viewer.me, tick) {
+                ticked = Some(i);
+            }
+        },
+        |ui, i| match kit {
+            Some(kit) if chosen.len() > 1 && s.is_some_and(|s| s.has(id_of(i))) => {
+                asked = bulk::menu(ui, &chosen, viewer, kit).or(asked.take());
+            }
+            _ => {
+                if let Some(pick) = task_items(ui, rows[i], viewer, true) {
+                    *picked = Some((rows[i].clone(), pick));
+                }
             }
         },
     );
-    if let Some(i) = clicked {
-        *open = Some(str_at(rows[i], "id").to_owned());
+    match (sel.as_deref_mut(), ticked, clicked) {
+        (Some(s), Some(i), _) => s.toggle(id_of(i)),
+        (Some(s), None, Some(i)) => {
+            if !s.clicked(ui.ctx(), &order, id_of(i)) {
+                *open = Some(id_of(i).to_owned());
+            }
+        }
+        (None, _, Some(i)) => *open = Some(id_of(i).to_owned()),
+        _ => {}
     }
     if let Some((t, Pick::Open)) = picked.take_if(|(_, p)| matches!(p, Pick::Open)) {
         *open = Some(str_at(&t, "id").to_owned());
     }
+    let s = sel?;
+    s.keep(&order);
+    s.keys(ui.ctx(), &order, hov.map(id_of));
+    let kit = kit?;
+    let chosen: Vec<&Value> = rows.iter().copied().filter(|t| s.has(str_at(t, "id"))).collect();
+    if chosen.is_empty() {
+        return asked;
+    }
+    asked.or_else(|| bulk::bar(ui.ctx(), &chosen, viewer, kit))
 }
 
-fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value) {
+fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, me: &str, tick: Option<(bool, bool)>) -> bool {
+    let mut ticked = false;
     let status = str_at(t, "status");
     // Only when the status column does not already say so: "blocked" twice on
     // one row is one fact wearing two chips.
     let blocked =
         num_at(t, "blockersDone") < num_at(t, "blockersTotal") && status != "blocked";
 
+    let lead = (!row.shows(3)).then(|| num_at(t, "priority"));
     row.at(0, |ui| {
-        super::projects::name_with_labels(ui, str_at(t, "title"), title_ink(t), &array(t.get("labels")));
+        if let Some((on, shown)) = tick {
+            ticked = bulk::tick(ui, on, shown).clicked();
+            ui.add_space(space::XS);
+        }
+        super::projects::name_with_labels(ui, str_at(t, "title"), title_ink(t), &array(t.get("labels")), lead);
         ui.spacing_mut().item_spacing.x = space::SM;
         // Blockers beat the status column: a task marked in progress that
         // waits on someone else is not in progress, and the chip beside its
@@ -1581,12 +1526,15 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value) {
     row.at(4, |ui| {
         if archived(t) {
             archived_chip(ui);
+        } else if let Some((label, tone)) = super::home::live_state(t, str_at(t, "assigneePersonId") == me) {
+            c::state(ui, &label, tone).on_hover_text(status_label(status));
         } else {
             c::state(ui, status_label(status), c::status_tone(status));
         }
     });
 
     row.muted(5, &since(str_at(t, "createdAt")));
+    ticked
 }
 
 // ------------------------------------------------------------------ add task
@@ -1799,11 +1747,11 @@ pub(super) fn project_ask(p: &Value, act: Act) -> Ask {
 /// Everything that lists projects or tasks, once one has been archived,
 /// restored or deleted.
 pub(super) fn after_archive(net: &mut Net) {
-    net.invalidate_prefix("board:");
-    net.invalidate_prefix("home");
-    net.invalidate_prefix("task:");
-    net.invalidate_prefix("mytasks");
-    net.invalidate(super::chrome::COUNTS);
+    net.refresh_prefix("board:");
+    net.refresh_prefix("home");
+    net.refresh_prefix("task:");
+    net.refresh_prefix("mytasks");
+    net.refresh(super::chrome::COUNTS);
 }
 
 /// The asked-for project action: its confirmation, the request once it is
@@ -1835,7 +1783,7 @@ pub(super) fn project_action(ctx: &egui::Context, net: &mut Net, s: &mut State) 
     let mut go = s.ask.as_ref().is_some_and(|a| a.act == Act::Restore);
     if let Some(ask) = s.ask.as_mut().filter(|a| a.act != Act::Restore) {
         let mut close = false;
-        let modal = super::agents::dialog(ctx, "project:confirm", super::agents::DIALOG_W, |ui| {
+        let modal = w::popover(ctx, "project:confirm", super::agents::DIALOG_W, |ui| {
             (go, close) = confirm(ui, ask);
         });
         if close || modal.should_close() {
@@ -1904,7 +1852,7 @@ fn confirm(ui: &mut egui::Ui, ask: &mut Ask) -> (bool, bool) {
             }
             r.clicked()
         } else {
-            w::primary(ui, "Archive", true).clicked()
+            w::danger(ui, "Archive", true).clicked()
         };
         close = w::ghost(ui, "Cancel").clicked();
     });

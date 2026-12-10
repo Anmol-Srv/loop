@@ -6,6 +6,7 @@
 use egui_phosphor::regular as icon;
 use serde_json::Value;
 
+use crate::desktop::design::cards::sentence;
 use crate::desktop::design::{avatar, colour, motion, radius, shell, size, space, text, theme, viz, widgets as w};
 use crate::desktop::{views, App, Tab};
 
@@ -40,8 +41,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     };
     let mine_open = count("myOpen");
     let projects_active = count("activeProjects");
-    let triage = count("triage").max(0) as usize;
-    let waiting = count("waiting").max(0) as usize;
+    let inbox = views::inbox::counts(net);
 
     let me = net.data("__me");
     let field = |k: &str| {
@@ -59,39 +59,19 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let on_task = app.task.is_some();
     let sel = |t: Tab| app.tab == t && !on_task;
+    let shown = |n: usize| if n == 0 { String::new() } else { n.to_string() };
 
-    // Triage is a row of its own only while something waits in it — or while
-    // you are on it, so emptying it does not pull the floor out from under
-    // you. An attention badge, under My Tasks.
-    let mut items = vec![
-        (shell::NavItem::new(icon::HOUSE, "Home", sel(Tab::Home)), Tab::Home),
-        (
-            shell::NavItem::new(icon::LIST_CHECKS, "My Tasks", sel(Tab::MyTasks))
-                .count(mine_open.to_string())
-                .badge(waiting),
-            Tab::MyTasks,
-        ),
-        (shell::NavItem::new(icon::LIST_BULLETS, "All Tasks", sel(Tab::AllTasks)), Tab::AllTasks),
-        (
-            shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(match views::todo::open_count() {
-                0 => String::new(),
-                n => n.to_string(),
-            }),
-            Tab::Todo,
-        ),
+    let work = vec![
+        shell::NavItem::new(icon::TRAY, "Inbox", sel(Tab::Inbox))
+            .count(shown(inbox.inbox))
+            .badge(if inbox.waiting > 0 { inbox.inbox.max(inbox.waiting) } else { 0 }),
+        shell::NavItem::new(icon::LIST_CHECKS, "My work", sel(Tab::MyTasks)).count(shown(mine_open.max(0) as usize)),
+        shell::NavItem::new(icon::CHECK_SQUARE, "To-do", sel(Tab::Todo)).count(shown(views::todo::open_count())),
+        shell::NavItem::new(icon::LIST_BULLETS, "All tasks", sel(Tab::AllTasks)),
+        shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(shown(projects_active.max(0) as usize)),
+        shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)),
     ];
-    if triage > 0 || app.tab == Tab::Triage {
-        items.push((shell::NavItem::new(icon::TRAY, "Triage", sel(Tab::Triage)).badge(triage), Tab::Triage));
-    }
-    items.push((
-        shell::NavItem::new(icon::SQUARES_FOUR, "Projects", sel(Tab::Projects)).count(projects_active.to_string()),
-        Tab::Projects,
-    ));
-    items.push((shell::NavItem::new(icon::ROBOT, "Agents", sel(Tab::Agents)), Tab::Agents));
-    let destinations: Vec<Tab> = items.iter().map(|(_, t)| *t).collect();
-    // Settings is not a destination here: it lives in the account menu at the
-    // sidebar's foot, where account-level things belong, and on ⌘,.
-    let groups = vec![shell::NavGroup { label: "WORKSPACE", items: items.into_iter().map(|(i, _)| i).collect() }];
+    let groups = vec![shell::NavGroup { label: "", items: work }];
 
     let mut sign_out = false;
     // Refresh lives on ⌘R now, off the account menu.
@@ -122,22 +102,21 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     // back in with).
     let private_here = here.is_some_and(|w| w.private);
     let mut switch_to: Option<usize> = shortcut_workspace(ui.ctx(), spaces.len());
-    let mut add_workspace = false;
     let mut open_updates = false;
     views::updates::check(ui.ctx(), false);
     let mut manage_workspaces = false;
 
-    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, |ui| {
+    let (clicked, search, switcher) = shell::sidebar(ui, &brand, &groups, &[], |ui| {
         if email.is_empty() {
             return;
         }
         let narrow = ui.available_width() < size::SIDEBAR_W / 2.0;
-        let who = Who { name: &name, email: &email, role: &role, host: &host, server: &server };
+        let who = Who { name: &name, email: &email, role: &role, server: &server };
         let button = account_button(ui, &who, narrow, settings_open);
         viz::menu_above(&button, ACCOUNT_MENU_W, |ui| {
             // Who you are, and the two things worth a click from anywhere:
             // everything else — appearance, folders, members, workspaces —
-            // lives in the Settings window.
+            // lives in Settings.
             account_header(ui, &who);
             viz::menu_rule(ui);
             // Where an admin hands out setup codes, one click from anywhere.
@@ -156,18 +135,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     });
 
     viz::click_menu(&switcher, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(space::SM);
-            w::caption(ui, "Workspaces");
-        });
-        ui.add_space(space::XXS);
         for (i, ws) in spaces.iter().enumerate() {
             if workspace_row(ui, ws, Some(i) == current, i) && Some(i) != current {
                 switch_to = Some(i);
             }
         }
         viz::menu_rule(ui);
-        add_workspace |= viz::menu_item_with(ui, icon::PLUS, "Add workspace\u{2026}", "");
         manage_workspaces |= viz::menu_item_with(ui, icon::GEAR_SIX, "Manage workspaces\u{2026}", "");
     });
 
@@ -181,15 +154,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         app.switch_workspace(&ws, ui.ctx());
         return;
     }
-    if add_workspace {
-        app.add_workspace();
-        return;
-    }
     if open_updates {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Updates);
+        views::settings::open_section(app, views::settings::Section::Account);
     }
     if manage_workspaces {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Workspaces);
+        views::settings::open_section(app, views::settings::Section::Account);
     }
     if refresh {
         if let Some(n) = app.net.as_mut() {
@@ -199,22 +168,30 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if search {
         views::palette::open(app);
     }
-    match clicked {
-        Some((0, i)) => {
-            views::agents::close();
-            app.tab = destinations[i.min(destinations.len() - 1)];
-            app.task = None;
-            if app.tab != Tab::Projects {
-                app.project = None;
-            }
+    let destination = match clicked {
+        Some((0, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
+        Some((0, 1)) => Some((Tab::MyTasks, None)),
+        Some((0, 2)) => Some((Tab::Todo, None)),
+        Some((0, 3)) => Some((Tab::AllTasks, None)),
+        Some((0, 4)) => Some((Tab::Projects, None)),
+        Some((0, _)) => Some((Tab::Agents, None)),
+        Some(_) | None => None,
+    };
+    if let Some((tab, view)) = destination {
+        views::agents::close();
+        if let Some(v) = view {
+            views::inbox::open(v);
         }
-        _ => {}
+        app.tab = tab;
+        app.task = None;
+        if app.tab != Tab::Projects {
+            app.project = None;
+        }
     }
-    // Settings is its own window now: opening it leaves the page as it is.
     if invite {
-        views::settings::open_invite(&mut app.settings);
+        views::settings::open_invite(app);
     } else if open_settings {
-        views::settings::open_section(&mut app.settings, views::settings::Section::Account);
+        views::settings::open_section(app, views::settings::Section::Appearance);
     }
 
     // Before the content, so its Enter and arrow keys are spent on the
@@ -226,34 +203,35 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         views::agents::close();
         app.task = Some(task);
     }
-
-    shell::content(ui, |ui| {
-        // First into the toolbar's trailing slot, which fills right to left:
-        // the bell sits at the far right of every page.
-        shell::toolbar_trailing(ui, |ui| views::notifications::bell(app, ui));
-        if app.task.is_some() {
-            views::task::ui(app, ui);
-        } else {
-            match app.tab {
-                Tab::Home => views::home::ui(app, ui),
-                Tab::MyTasks => views::mytasks::ui(app, ui),
-                Tab::AllTasks => views::mytasks::all(app, ui),
-                Tab::Triage => views::triage::page(app, ui),
-                Tab::Projects => views::board::ui(app, ui),
-                Tab::Agents => views::agents::ui(app, ui),
-                Tab::Todo => views::todo::ui(ui),
-                Tab::Settings => views::settings::ui(app, ui),
-            }
+    if let (Some(id), Some(net)) = (w::take_popup_undo(ui.ctx()), app.net.as_mut()) {
+        if !views::bulk::undo(ui.ctx(), net, &id) {
+            views::inbox::undo(net, id);
         }
-    });
+    }
 
-    views::notifications::panel(app, ui.ctx());
+    if app.tab == Tab::Inbox && app.task.is_none() {
+        views::inbox::ui(app, ui);
+    } else if app.tab == Tab::Settings && app.task.is_none() {
+        views::settings::ui(app, ui);
+    } else {
+        shell::content(ui, |ui| match (app.task.is_some(), app.tab) {
+            (true, _) | (_, Tab::Inbox) | (_, Tab::Settings) => views::task::ui(app, ui),
+            (_, Tab::Home) => views::home::ui(app, ui),
+            (_, Tab::MyTasks) => views::mytasks::ui(app, ui),
+            (_, Tab::AllTasks) => views::mytasks::all(app, ui),
+            (_, Tab::Projects) => views::board::ui(app, ui),
+            (_, Tab::Agents) => views::agents::ui(app, ui),
+            (_, Tab::Todo) => views::todo::ui(ui),
+        });
+    }
+
     views::new_task::ui(app, ui.ctx());
-    views::settings::window(app, ui.ctx());
     // After every page, so a task's confirm dialog sits over whichever one
     // asked. A task deleted from its own page leaves it.
     let net = app.net.as_mut().expect("chrome runs signed in");
+    views::bulk::settle(ui.ctx(), net);
     let gone = views::menus::settle(ui.ctx(), net, &mut app.board.tasks);
+    views::inbox::replies(ui.ctx(), net);
     if gone.is_some() && gone == app.task {
         app.task = None;
     }
@@ -279,7 +257,6 @@ struct Who<'a> {
     name: &'a str,
     email: &'a str,
     role: &'a str,
-    host: &'a str,
     server: &'a str,
 }
 
@@ -338,9 +315,8 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
     avatar::paint(p, disc, who.email);
     update_dot(p, disc);
 
-    let caret_w = size::ICON_COL;
     let x = disc.right() + space::SM;
-    let room = (rect.right() - space::SM - caret_w - x).max(0.0);
+    let room = (rect.right() - space::SM - x).max(0.0);
     let name = w::truncated(
         ui,
         who.name,
@@ -348,26 +324,8 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
         colour::TEXT(),
         room,
     );
-    // The server under the name, beside the role: with a hosted and a local
-    // one both in play, a write to the wrong one is the mistake to prevent.
-    let sub = [sentence(who.role), who.host.to_owned()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{00B7} ");
-    let sub = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT(), room);
-    let top = rect.center().y - (name.size().y + sub.size().y) / 2.0;
-    let sub_y = top + name.size().y;
-    let p = ui.painter();
-    p.galley(egui::pos2(x, top), name, colour::TEXT());
-    p.galley(egui::pos2(x, sub_y), sub, colour::TEXT_FAINT());
-    p.text(
-        egui::pos2(rect.right() - space::SM - caret_w / 2.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        icon::CARET_UP_DOWN,
-        egui::FontId::proportional(text::BODY),
-        if hot || open { colour::TEXT_2() } else { colour::TEXT_FAINT() },
-    );
+    let top = rect.center().y - name.size().y / 2.0;
+    ui.painter().galley(egui::pos2(x, top), name, colour::TEXT());
     if open {
         response
     } else {
@@ -379,50 +337,17 @@ fn account_button(ui: &mut egui::Ui, who: &Who<'_>, narrow: bool, active: bool) 
 /// had to cut short.
 fn account_header(ui: &mut egui::Ui, who: &Who<'_>) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::SM;
-        ui.add_space(space::XS);
-        avatar::small(ui, who.email, size::AVATAR_MD + 4.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(who.name)
-                        .size(text::BODY)
-                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                        .color(colour::TEXT()),
-                )
+        ui.add_space(space::SM);
+        ui.add(
+            egui::Label::new(egui::RichText::new(who.email).size(text::CAPTION).color(colour::TEXT_MUTED()))
                 .truncate()
                 .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(egui::RichText::new(who.email).size(text::CAPTION).color(colour::TEXT_MUTED()))
-                    .truncate()
-                    .selectable(false),
-            );
-        });
-    });
-    ui.add_space(space::XS);
-    ui.horizontal(|ui| {
-        ui.add_space(space::XS);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("Signed in to {} \u{00B7} Loop {VERSION}", who.host))
-                    .size(text::CAPTION)
-                    .color(colour::TEXT_FAINT()),
-            )
-            .truncate()
-            .selectable(false),
         )
         .on_hover_text(who.server);
     });
-    ui.add_space(space::XS);
+    ui.add_space(space::XXS);
 }
 
-/// Roles are stored lower case ("admin"); the footer reads as a caption.
-fn sentence(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
 
 // ------------------------------------------------------------------ workspaces
 

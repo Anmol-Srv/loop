@@ -66,6 +66,7 @@ fn base() -> Fixtures {
         ("home", json!({"myTasks": [], "waitingOnMe": [], "team": [], "needsAttention": [],
             "projects": [{"id": CHECKOUT, "name": "Checkout redesign", "status": "active", "done": 0, "total": 1}]})),
         ("home:tasks", json!([standalone(), in_project()])),
+        ("mytasks:all", json!([standalone(), in_project()])),
         ("palette:tasks", json!([standalone(), in_project()])),
         ("palette:projects", json!([{"id": CHECKOUT, "name": "Checkout redesign", "status": "active"}])),
     ]
@@ -132,7 +133,10 @@ fn silent_server() -> &'static str {
     URL.get_or_init(|| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        std::mem::forget(listener);
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
         url
     })
 }
@@ -188,7 +192,7 @@ fn new_task_from_my_tasks_creates_and_closes() {
     p.button("New task");
     assert!(p.dialog_open());
     // Assigned to me and P2 until changed; no project is the default.
-    assert!(p.has("Anmol Srivastava \u{00B7} backend"));
+    assert!(p.has("Anmol Srivastava \u{00B7} Backend"));
     assert!(p.has("P2 Normal") || p.has("P2"));
     assert!(p.has("No category") && p.has("No project"));
 
@@ -336,9 +340,9 @@ fn tables_show_a_dash_for_no_project() {
     drop(p);
 
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Home, None, (1440.0, 1300.0), false);
+    let p = page(&app, &f, Tab::AllTasks, None, (1440.0, 1300.0), false);
     assert!(p.has(ALONE_TITLE));
-    assert!(p.has("\u{2014}"), "Home's Project column");
+    assert!(p.has("\u{2014}"), "All tasks' Project column");
 }
 
 #[test]

@@ -34,11 +34,11 @@ use serde_json::{json, Value};
 
 use super::agent_session::{self as session, Session};
 use super::agents::AGENTS_KEY;
+use super::board::Act;
 use super::menus::{task_items, Pick, Viewer};
-use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PROSE_W};
-use crate::desktop::design::agent::{self as face, Presence};
+use super::projects::{label_badge, label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROSE_W};
 use crate::desktop::design::{
-    avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
+    agent as face, avatar, cards as c, colour, motion, radius, shell, size, space, status_label, text, theme,
     viz, widgets as w,
 };
 use crate::desktop::net::memo;
@@ -61,7 +61,7 @@ const REMOVE_KEY: &str = "task:artifact:remove";
 const AGENT_KEY: &str = "task:agent";
 /// The server's table of legal moves per track. Under `__`, not `task:`: it
 /// does not change while the app runs, so nothing here invalidates it.
-const TRACKS_KEY: &str = "__tracks";
+pub(super) const TRACKS_KEY: &str = "__tracks";
 
 /// The assignee disc. Sized off the spacing scale so it lines up with the pills
 /// beside it instead of inventing a diameter.
@@ -228,6 +228,7 @@ struct Local {
     /// An artifact POST is out. Its reply is what releases the PATCH behind it.
     attaching: bool,
     note: String,
+    to_team: bool,
     posting_note: bool,
     /// A failed note POST. Kept apart from `notice`, which belongs to a move.
     note_error: Option<String>,
@@ -255,6 +256,10 @@ struct Local {
     /// The labels just picked, shown until the save lands and the task is
     /// read again.
     labels: Option<Vec<String>>,
+    dismissing: Option<String>,
+    dismiss_at: Option<f32>,
+    confirmed: Option<String>,
+    removing_task: Option<(Act, bool)>,
 }
 
 impl Local {
@@ -267,6 +272,7 @@ impl Local {
             prompt: None,
             attaching: false,
             note: String::new(),
+            to_team: false,
             posting_note: false,
             note_error: None,
             saving: false,
@@ -280,6 +286,10 @@ impl Local {
             archiving: false,
             deciding: false,
             labels: None,
+            dismissing: None,
+            dismiss_at: None,
+            confirmed: None,
+            removing_task: None,
         }
     }
 }
@@ -337,7 +347,7 @@ pub fn pump_uploads(app: &mut App, ctx: &egui::Context) {
             }
             // The page refetches the task when it is showing this one.
             if app.task.as_deref() == Some(task.as_str()) {
-                net.invalidate(TASK_KEY);
+                net.refresh(TASK_KEY);
             }
             q.current = None;
         }
@@ -356,7 +366,15 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let Some(task_id) = app.task.clone() else {
         return;
     };
+    show(app, ui, &task_id, false);
+}
 
+pub fn pane(app: &mut App, ui: &mut egui::Ui, task_id: &str) {
+    show(app, ui, task_id, true);
+}
+
+fn show(app: &mut App, ui: &mut egui::Ui, task_id: &str, pane: bool) {
+    let task_id = task_id.to_owned();
     LOCAL.with(|cell| {
         let mut slot = cell.borrow_mut();
         // Opening a different task: drop the transcript and the per-task caches.
@@ -367,11 +385,11 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let local = slot.as_mut().expect("just populated");
-        render(app, ui, &task_id, local);
+        render(app, ui, &task_id, local, pane);
     });
 }
 
-fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
+fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local, pane: bool) {
     // Who is looking. The assignee moves the task; an admin overrides, which is
     // what an admin is for. Read before `net` is borrowed mutably below.
     let me = me_str(app, "personId");
@@ -416,16 +434,16 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             .and_then(|t| str_of(t, "projectName"))
             .unwrap_or("Project")
             .to_owned(),
-        Tab::Home => "Home".to_owned(),
-        Tab::MyTasks => "My Tasks".to_owned(),
-        Tab::AllTasks => "All Tasks".to_owned(),
-        Tab::Triage => "Triage".to_owned(),
+        Tab::Inbox => "Inbox".to_owned(),
+        Tab::Home => "Team".to_owned(),
+        Tab::MyTasks => "My work".to_owned(),
+        Tab::AllTasks => "All tasks".to_owned(),
         Tab::Projects => "Projects".to_owned(),
         Tab::Agents => "Agents".to_owned(),
         Tab::Todo => "To-do".to_owned(),
         Tab::Settings => "Back".to_owned(),
     };
-    if shell::crumbs(ui, &back, &title) {
+    if !pane && shell::crumbs(ui, &back, &title) {
         app.task = None;
         return;
     }
@@ -463,7 +481,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
     let mut label_patch: Option<Vec<String>> = None;
     if let Some(label) = net.data(NEW_LABEL_KEY).cloned() {
         net.invalidate(NEW_LABEL_KEY);
-        net.invalidate(LABELS_KEY);
+        super::projects::add_label(net, &label);
         let mut picked = local.labels.clone().unwrap_or_else(|| label_ids(&task));
         if let Some(id) = str_of(&label, "id").filter(|id| !picked.iter().any(|p| p == id)) {
             picked.push(id.to_owned());
@@ -494,12 +512,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
                 .unwrap_or_default()
         },
     );
-    let handoff = Handoff {
-        mine,
-        delegated: super::menus::held(&task),
-        finished: super::menus::finished(&task),
-        agents: &agents,
-    };
+    let delegated = super::menus::held(&task);
     // Who may move it between projects: `canArchive` is the same rule.
     let can_move = can_write
         && task
@@ -521,6 +534,9 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
     // The rail cannot hold `net` — the content column has it — so it reports
     // what was asked for and the request is made once both closures are gone.
     let mut from_rail: Option<Ask> = None;
+    let no_resources = net.shared(ARTIFACTS_KEY).as_deref().and_then(Value::as_array).is_some_and(Vec::is_empty)
+        && task.get("files").and_then(Value::as_array).is_none_or(Vec::is_empty)
+        && local.prompt.is_none();
     let busy = local.patching || local.attaching || local.saving || local.agent_busy.is_some();
     let people = net.shared(PEOPLE_KEY).filter(|_| can_write);
     let people: &[Value] = people
@@ -584,6 +600,10 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
         plans_loaded,
     });
 
+    let tell = delegate
+        .filter(|_| mine && delegated)
+        .map(|d| session::short_name(str_of(d, "name").unwrap_or("The agent")));
+    let next = next_step(&task, mine, private, panel.as_ref().map_or(&[], |s| s.plans), &viewer);
     let mut editing = false;
     shell::with_rail(
         ui,
@@ -591,7 +611,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             shell::Part::Header => {
                 editing = headline(
                     ui, net, task_id, &task, &status, track, &moves, can_act, can_write,
-                    &handoff, &viewer, local,
+                    delegated, &viewer, next, local,
                 );
                 if let Some(s) = &panel {
                     if let Some(ask) = session::pinned(ui, s, &mut local.session) {
@@ -615,7 +635,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
                 }
 
                 shell::divider(ui);
-                activity(ui, net, task_id, &task, delegate, private, local);
+                activity(ui, net, task_id, &task, delegate, private, tell, local);
             }
         },
         |ui| {
@@ -641,6 +661,7 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
                     .and_then(Value::as_array)
                     .map_or(&[], Vec::as_slice),
                 private,
+                no_resources,
             };
             from_rail = rail(ui, &task, &ctx, &mut open_project);
         },
@@ -655,6 +676,9 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             start_move(net, task_id, &status, next, local);
         }
         Some(Ask::NewLabel(body)) => net.post(NEW_LABEL_KEY, "/api/user/labels", body),
+        Some(Ask::AddFile) => pick_files(ui.ctx(), local),
+        Some(Ask::Logs) => local.session.logs_open = !local.session.logs_open,
+        Some(Ask::AddLink) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
         Some(Ask::Details(mut body)) => {
             if let Some(ids) = body.get("labelIds").and_then(Value::as_array) {
                 local.labels = Some(
@@ -692,8 +716,16 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
             }
             save_details(net, task_id, body, false, local);
         }
+        Some(Pick::Dismiss) => local.dismissing = Some(String::new()),
+        Some(Pick::Act(act @ (Act::Archive | Act::Delete))) => local.removing_task = Some((act, false)),
         Some(pick) => app.board.tasks.pick(net, &task, pick),
         None => {}
+    }
+    if let Some(reason) = local.confirmed.take() {
+        app.board.tasks.dismiss_now(net, task_id, &reason);
+    }
+    if let Some((act, _)) = local.removing_task.take_if(|(_, go)| *go) {
+        app.board.tasks.archive_now(net, &task, act);
     }
 
     // `net`'s borrow of `app` ends above, so navigation happens last.
@@ -705,6 +737,24 @@ fn render(app: &mut App, ui: &mut egui::Ui, task_id: &str, local: &mut Local) {
 }
 
 // ---------------------------------------------------------------- the top
+
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Answer,
+    ApprovePlan,
+    HandOff,
+}
+
+fn next_step(task: &Value, mine: bool, private: bool, plans: &[Value], viewer: &Viewer) -> Option<Next> {
+    let state = task.get("delegate").filter(|d| d.is_object()).and_then(|d| str_of(d, "state"));
+    let plan_waits = plans.first().is_some_and(|p| p.get("decision").is_none_or(Value::is_null));
+    match state {
+        Some("needs_input") if mine => Some(Next::Answer),
+        Some("plan_review") if private && plan_waits => Some(Next::ApprovePlan),
+        _ if super::menus::can_hand_off(task, viewer) => Some(Next::HandOff),
+        _ => None,
+    }
+}
 
 /// The title and description while Edit is open, with what they were when
 /// editing began, so a save sends only what the person changed.
@@ -737,8 +787,9 @@ fn headline(
     moves: &[&'static str],
     can_act: bool,
     can_write: bool,
-    handoff: &Handoff,
+    delegated: bool,
     viewer: &Viewer,
+    next: Option<Next>,
     local: &mut Local,
 ) -> bool {
     let busy = local.patching
@@ -746,9 +797,9 @@ fn headline(
         || local.saving
         || local.agent_busy.is_some()
         || local.archiving;
-    let action = primary_move(track, status)
+    let action = primary_move(track, status, moves)
         .filter(|(_, next)| moves.contains(next) && (can_act || anyone_may(next)))
-        .filter(|_| !handoff.delegated);
+        .filter(|_| !delegated);
 
     // The draft lives in egui's temp store under the task id, not in a local:
     // leave for the project and come back, and the half-written words are
@@ -822,43 +873,117 @@ fn headline(
     } else {
         let mut edit = false;
         let mut pick: Option<Pick> = None;
-        let mut copy_handover = false;
+        let deciding = status == "triage" && super::triage::decides(task, viewer) && !local.deciding;
+        let keys_free = !ui.ctx().egui_wants_keyboard_input()
+            && local.dismissing.is_none()
+            && local.removing_task.is_none()
+            && ui.ctx().memory(|m| m.top_modal_layer().is_none());
+        let hand_key = next == Some(Next::HandOff)
+            && keys_free
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::H));
+        let mut approve_plan = false;
+        let mut keep = false;
+        let mut confirm = false;
         shell::toolbar_trailing(ui, |ui| {
+            if let Some((act, go)) = local.removing_task.as_mut() {
+                let delete = *act == Act::Delete;
+                *go = w::keyed(ui, if delete { "Delete" } else { "Archive" }, "Enter", w::Emphasis::Danger, !busy).clicked();
+                let keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                w::caption(
+                    ui,
+                    if delete {
+                        "Its notes, run log and links go with it. This cannot be undone."
+                    } else {
+                        "It leaves every list. Restore it from its menu any time."
+                    },
+                );
+                let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                *go |= enter && !busy;
+                if keep || escape {
+                    local.removing_task = None;
+                }
+                return;
+            }
+            if let Some(reason) = local.dismissing.as_mut() {
+                let bar = ui.max_rect();
+                let strip = |x: std::ops::RangeInclusive<f32>, layout| {
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_x_y_ranges(x, bar.y_range())).layout(layout)
+                };
+                let mut field_ui = match local.dismiss_at.filter(|x| (bar.left() + REASON_W..bar.right()).contains(x)) {
+                    Some(x) => {
+                        let ltr = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.scope_builder(strip(x..=bar.right(), ltr), |ui| {
+                            confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
+                            keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                        });
+                        let rtl = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.new_child(strip(bar.left()..=x - space::SM, rtl))
+                    }
+                    None => {
+                        confirm = w::keyed(ui, "Dismiss", "Enter", w::Emphasis::Danger, !busy).clicked();
+                        keep = w::keyed(ui, "Keep", "esc", w::Emphasis::Ghost, true).clicked();
+                        ui.new_child(egui::UiBuilder::new())
+                    }
+                };
+                let field = w::inline_field(&mut field_ui, reason, "Already fixed, not ours, duplicate\u{2026}", REASON_W);
+                if !field.has_focus() && !field.lost_focus() && reason.is_empty() && !keep {
+                    field.request_focus();
+                }
+                let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                confirm |= enter && !busy;
+                keep |= escape;
+                return;
+            }
             viz::more(ui, |ui| pick = task_items(ui, task, viewer, false));
-            if status == "triage" && super::triage::decides(task, viewer) && !local.deciding && pick.is_none() {
+            if deciding && pick.is_none() {
                 pick = super::triage::page_actions(ui, task);
-            }
-            if let Some((copy, next)) = action {
-                if w::primary(ui, copy, !busy).clicked() {
-                    go = Some(next);
+                local.dismiss_at = Some(ui.min_rect().left());
+            } else {
+                match next {
+                    Some(Next::Answer) => {
+                        if w::primary(ui, "Answer", !busy).clicked() {
+                            local.session.focus_answer = true;
+                        }
+                    }
+                    Some(Next::ApprovePlan) => approve_plan = w::primary(ui, "Approve plan", !busy).clicked(),
+                    Some(Next::HandOff) => {
+                        if let Some(p) = super::menus::hand_off_button(ui, viewer, hand_key, !busy) {
+                            pick = Some(p);
+                        }
+                    }
+                    None => {
+                        if let Some((copy, to)) = action {
+                            if w::primary(ui, copy, !busy).clicked() {
+                                go = Some(to);
+                            }
+                        }
+                    }
                 }
-            }
-            if status != "triage" {
-                if let Some(p) = handoff_control(ui, handoff, busy) {
-                    pick = Some(p);
-                }
-                // The same context, for a Claude session of your own.
-                if handoff.mine
-                    && !handoff.delegated
-                    && w::ghost(ui, "Copy hand-over")
-                        .on_hover_text("Copy the task with all its context, as a hand-off gives an agent, to paste into your own Claude session")
-                        .clicked()
-                {
-                    copy_handover = true;
-                }
-            }
-            if can_write && w::ghost(ui, "Edit").clicked() {
-                edit = true;
             }
             if busy {
                 ui.add(egui::Spinner::new().size(text::BODY));
             }
         });
-        if copy_handover {
-            let key = handover_key(task_id);
-            net.invalidate(&key);
-            net.get(&key, &format!("/api/user/tasks/{task_id}/handover"));
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(HANDOVER_PENDING), key));
+        if approve_plan {
+            agent_action(net, task_id, session::Ask::ApprovePlan, local);
+        }
+        if confirm {
+            local.confirmed = local.dismissing.take();
+        } else if keep {
+            local.dismissing = None;
+        }
+        if deciding && keys_free && pick.is_none() {
+            let (a, d) = ui.input(|i| {
+                (
+                    i.modifiers.is_none() && i.key_pressed(egui::Key::A),
+                    i.modifiers.is_none() && i.key_pressed(egui::Key::D),
+                )
+            });
+            if a {
+                pick = Some(Pick::Accept(super::triage::suggested(task)));
+            } else if d {
+                pick = Some(Pick::Dismiss);
+            }
         }
         handover_landed(ui.ctx(), net);
 
@@ -891,10 +1016,22 @@ fn headline(
                     .sense(egui::Sense::click()),
                 );
                 shell::title_seen(ui, title.rect);
+                if can_write && title.double_clicked() {
+                    pick = Some(Pick::Edit);
+                }
                 viz::context_menu(&title, |ui| pick = task_items(ui, task, viewer, false));
             });
         });
-        local.pick = pick;
+        match pick {
+            Some(Pick::Edit) => edit = true,
+            Some(Pick::CopyHandover) => {
+                let key = handover_key(task_id);
+                net.invalidate(&key);
+                net.get(&key, &format!("/api/user/tasks/{task_id}/handover"));
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(HANDOVER_PENDING), key));
+            }
+            other => local.pick = other,
+        }
 
         if edit {
             let title = str_of(task, "title").unwrap_or_default().to_owned();
@@ -965,11 +1102,22 @@ fn headline(
 
 /// The task's own words, at a prose measure. Paragraphs split on a blank line,
 /// because that is how whoever filed it typed them.
+const REASON_W: f32 = 280.0;
+
+pub fn dismissing() -> Option<String> {
+    LOCAL.with(|cell| {
+        cell.try_borrow()
+            .ok()?
+            .as_ref()
+            .filter(|l| l.dismissing.is_some())
+            .map(|l| l.task_id.clone())
+    })
+}
+
 fn description(ui: &mut egui::Ui, task: &Value) {
     ui.add_space(space::MD);
     let body = str_of(task, "body").unwrap_or("").trim();
     if body.is_empty() {
-        w::caption(ui, "No description");
         return;
     }
     ui.scope(|ui| {
@@ -992,7 +1140,7 @@ fn manual_reason(ui: &mut egui::Ui, task: &Value) {
     ui.scope(|ui| {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
         ui.label(
-            RichText::new(format!("Completed manually \u{2014} {reason}"))
+            RichText::new(format!("Finished by hand: {reason}"))
                 .size(text::SMALL)
                 .color(colour::TEXT_MUTED()),
         );
@@ -1000,16 +1148,6 @@ fn manual_reason(ui: &mut egui::Ui, task: &Value) {
 }
 
 // ------------------------------------------------------------ the delegate
-
-/// What the page knows about handing this task to one of the viewer's agents.
-struct Handoff<'a> {
-    /// The viewer is the assignee: the only person who may hand off or take back.
-    mine: bool,
-    delegated: bool,
-    finished: bool,
-    /// The viewer's agents that can still take work: (id, name).
-    agents: &'a [(String, String)],
-}
 
 const HANDOVER_PENDING: &str = "task:handover:pending";
 
@@ -1038,46 +1176,6 @@ fn handover_landed(ctx: &egui::Context, net: &mut crate::desktop::net::Net) {
     }
 }
 
-/// The hand-off control in the title's actions: "Take back" while an agent
-/// holds the task, otherwise "Hand off to …" — a button for one agent, a
-/// picker for several. Either is the same pick the task's menu makes, so the
-/// hand-off dialog and the take-back confirm are the menu's. Nothing at all
-/// for anyone but the assignee, or for an assignee with no agent to hand to.
-fn handoff_control(ui: &mut egui::Ui, h: &Handoff, busy: bool) -> Option<Pick> {
-    if !h.mine {
-        return None;
-    }
-    if h.delegated {
-        return w::secondary(ui, "Take back", !busy).clicked().then_some(Pick::TakeBack);
-    }
-    match h.agents {
-        [] => None,
-        _ if h.finished => {
-            let label = match h.agents {
-                [(_, name)] => format!("Hand off to {name}"),
-                _ => "Hand off".to_owned(),
-            };
-            w::secondary(ui, &label, false).on_disabled_hover_text(
-                "This task is finished \u{2014} there is nothing left to hand off.",
-            );
-            None
-        }
-        [(id, name)] => w::secondary(ui, &format!("Hand off to {name}"), !busy)
-            .clicked()
-            .then(|| Pick::Handoff(id.clone(), name.clone())),
-        many => {
-            let options: Vec<(String, String)> = many.to_vec();
-            let mut slot: Option<String> = None;
-            ui.add_enabled_ui(!busy, |ui| {
-                viz::select(ui, "Hand off to\u{2026}", &options, &mut slot);
-            });
-            let id = slot?;
-            let name = many.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).unwrap_or_default();
-            Some(Pick::Handoff(id, name))
-        }
-    }
-}
-
 fn agent_action(
     net: &mut crate::desktop::net::Net,
     task_id: &str,
@@ -1085,6 +1183,15 @@ fn agent_action(
     local: &mut Local,
 ) {
     let base = format!("/api/user/tasks/{task_id}");
+    let answers = match &ask {
+        session::Ask::Answer(_) => Some("question"),
+        session::Ask::Approve | session::Ask::Changes(_) => Some("review"),
+        session::Ask::ApprovePlan | session::Ask::PlanChanges(_) => Some("plan"),
+        session::Ask::Instruct(_) => None,
+    };
+    if let Some(kind) = answers {
+        super::home::handled(net, task_id, Some(kind));
+    }
     let (path, body, done) = match ask {
         session::Ask::Answer(body) => (
             format!("{base}/answer"),
@@ -1138,7 +1245,7 @@ fn settle_agent(ctx: &egui::Context, net: &mut crate::desktop::net::Net, local: 
         None => {}
     }
     invalidate_after_move(net);
-    net.invalidate(AGENTS_KEY);
+    net.refresh(AGENTS_KEY);
 }
 
 // ---------------------------------------------------------------- the rail
@@ -1149,6 +1256,9 @@ enum Ask {
     Move(&'static str),
     Details(Value),
     NewLabel(Value),
+    AddLink,
+    AddFile,
+    Logs,
 }
 
 /// What the rail needs to know about the viewer and the page.
@@ -1173,6 +1283,7 @@ struct Rail<'a> {
     /// The viewer's own folders, for the picker a project-less task offers.
     folders: &'a [Value],
     private: bool,
+    no_resources: bool,
 }
 
 /// The ids of the labels a task wears.
@@ -1217,7 +1328,7 @@ fn rail(
             .map(|s| ((*s).to_owned(), status_label(s).to_owned()))
             .collect();
         let mut slot: Option<String> = None;
-        viz::value_select(ui, status_label(status), &options, &mut slot);
+        viz::dot_value_select(ui, c::status_colour(status), status_label(status), &options, &mut slot);
         if let Some(next) = slot.as_deref() {
             ask = r.moves.iter().copied().find(|s| *s == next).map(Ask::Move);
         }
@@ -1225,46 +1336,23 @@ fn rail(
 
     let priority = task.get("priority").and_then(Value::as_i64);
     shell::property(ui, "Priority", |ui| {
+        let word = |p: i64| PRIORITIES.iter().find(|(v, _)| *v == p.to_string()).map_or_else(|| format!("P{p}"), |(_, l)| (*l).to_owned());
         if !r.can_write || r.busy {
             match priority {
                 Some(p) => {
-                    c::priority(ui, p);
+                    value(ui, &word(p));
                 }
                 None => faint(ui, "\u{2014}"),
             }
             return;
         }
-        let options: Vec<(String, String)> = (0..=4)
-            .filter(|p| Some(*p) != priority)
-            .map(|p| (p.to_string(), format!("P{p}")))
-            .collect();
+        let options: Vec<(String, String)> =
+            (0..=4).filter(|p| Some(*p) != priority).map(|p| (p.to_string(), word(p))).collect();
         let mut slot: Option<String> = None;
-        let current = priority.map_or_else(|| "No priority".to_owned(), |p| format!("P{p}"));
+        let current = priority.map_or_else(|| "No priority".to_owned(), word);
         viz::value_select(ui, &current, &options, &mut slot);
         if let Some(p) = slot.and_then(|s| s.parse::<i64>().ok()) {
             ask = Some(Ask::Details(json!({ "priority": p })));
-        }
-    });
-
-    // What finishing means: a PR to ship (or a design to hand off), or no
-    // change at all — then the track ends at Completed and nothing needs a PR.
-    let needs_change = task.get("needsChange").and_then(Value::as_bool).unwrap_or(true);
-    let (yes, no) = match r.track {
-        Track::Design => ("Needs handoff", "No design change"),
-        Track::Eng => ("Needs PR", "No code change"),
-    };
-    shell::property(ui, "Delivers", |ui| {
-        let current = if needs_change { yes } else { no };
-        if !r.can_write || r.busy {
-            value(ui, current);
-            return;
-        }
-        let other = if needs_change { ("false".to_owned(), no.to_owned()) } else { ("true".to_owned(), yes.to_owned()) };
-        let mut slot: Option<String> = None;
-        viz::value_select(ui, current, &[other], &mut slot)
-            .on_hover_text("Without a change, the task ends at Completed: no PR, no ship, and an agent submits with a summary.");
-        if let Some(v) = slot {
-            ask = Some(Ask::Details(json!({ "needsChange": v == "true" })));
         }
     });
 
@@ -1351,52 +1439,10 @@ fn rail(
     }
 
     if let Some(d) = task.get("delegate").filter(|d| d.is_object()) {
-        let state = str_of(d, "state").unwrap_or("handed_off");
-        shell::property(ui, "Delegate", |ui| {
-            ui.spacing_mut().item_spacing.x = space::SM;
-            let name = str_of(d, "name").unwrap_or("Agent");
-            let seed = str_of(d, "id").unwrap_or(name);
-            face::avatar(ui, seed, face::SM, Presence::of(state, str_of(d, "lastSeenAt")), name);
-            let owner = str_of(d, "ownerName").or_else(|| str_of(task, "assigneeName")).unwrap_or("its owner");
-            let mut who = format!("{}\u{2019}s agent", owner.split_whitespace().next().unwrap_or(owner));
-            if let Some(rt) = str_of(d, "runtime") {
-                who += &format!(" \u{00B7} {}", super::agents::runtime_label(rt));
-            }
-            let label = egui::Label::new(RichText::new(name).size(text::SMALL).color(colour::TEXT())).truncate();
-            match str_of(d, "id").filter(|_| r.private) {
-                Some(id) => {
-                    let link = ui.add(label.sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(who);
-                    link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, format!("Open {name}")));
-                    if link.clicked() {
-                        super::agents::open(id);
-                    }
-                }
-                None => {
-                    ui.add(label).on_hover_text(who);
-                }
-            }
-        });
-        shell::property(ui, "Last seen", |ui| match str_of(d, "lastSeenAt") {
-            Some(at) => {
-                value(ui, &ago(at)).on_hover_text(exact(at));
-            }
-            None => faint(ui, "Not yet"),
-        });
-        if r.private {
-            session::session_property(ui, task);
+        if session::session_property(ui, task, d, r.private) {
+            ask = Some(Ask::Logs);
         }
     }
-
-    shell::property(ui, "Department", |ui| {
-        match str_of(task, "discipline").filter(|d| !d.is_empty()) {
-            // The same chip a department wears in every table, not the
-            // monospace tag it used to be here alone.
-            Some(d) => {
-                c::chip(ui, d, c::discipline_tone(d), false);
-            }
-            None => faint(ui, "\u{2014}"),
-        }
-    });
 
     shell::property(ui, "Project", |ui| {
         let name = str_of(task, "projectName").filter(|p| !p.is_empty());
@@ -1515,7 +1561,7 @@ fn rail(
         }
         let mut picked = chosen.clone();
         ui.vertical(|ui| {
-            if let Some(body) = label_picker(ui, "Add labels", r.all_labels, &mut picked) {
+            if let Some(body) = label_picker(ui, "Add labels", r.all_labels, &mut picked, true) {
                 ask = Some(Ask::NewLabel(body));
             }
             if let Some(err) = r.label_error {
@@ -1531,11 +1577,14 @@ fn rail(
         }
     });
 
-    if let Some(created) = str_of(task, "createdAt") {
-        shell::property(ui, "Created", |ui| {
-            value(ui, &ago(created)).on_hover_text(exact(created));
+    if r.no_resources && r.can_write {
+        shell::property(ui, "Resources", |ui| match add_menu(ui) {
+            Some(Add::Link) => ask = Some(Ask::AddLink),
+            Some(Add::File) => ask = Some(Ask::AddFile),
+            None => {}
         });
     }
+
     // No row at all rather than an em dash: an unfinished task has no done
     // date, and a blank line for it is a fact about nothing.
     if let Some(done) = str_of(task, "doneAt") {
@@ -1641,14 +1690,16 @@ impl Track {
 /// Until the table arrives (or from a server that lacks it) every other state
 /// on the track is offered, and the server has the last word.
 ///
-/// A task with no change to deliver ends at completed: no handoff, no ship.
+/// A task with no change to deliver ends at completed (Done): no handoff, no
+/// ship. One that ships never stops there.
 fn legal_moves(table: Option<&Value>, track: Track, needs_change: bool, status: &str) -> Vec<&'static str> {
     let all = track
         .states()
         .iter()
         .copied()
         .filter(|s| *s != status)
-        .filter(|s| needs_change || !matches!(*s, "handoff" | "shipped"));
+        .filter(|s| needs_change || !matches!(*s, "handoff" | "shipped"))
+        .filter(|s| !needs_change || *s != "completed");
     let key = if needs_change { track.key().to_owned() } else { format!("{}NoChange", track.key()) };
     match table.and_then(|t| t.get(key.as_str())) {
         Some(moves) => {
@@ -1666,18 +1717,21 @@ fn legal_moves(table: Option<&Value>, track: Track, needs_change: bool, status: 
 /// The single next step from here, or nothing when the state is terminal.
 ///
 /// Anything else a task could do is in the rail's dropdown; this is only the
-/// move you almost always came to the page to make. Both tracks end at
-/// shipped, so it gets no button — the dropdown is where a reopen lives.
-fn primary_move(track: Track, status: &str) -> Option<(&'static str, &'static str)> {
-    Some(match (track, status) {
-        (_, "open") => ("Start", "in_progress"),
-        (_, "in_progress") | (_, "research") => ("Complete", "completed"),
-        (Track::Eng, "completed") => ("Mark shipped", "shipped"),
-        (Track::Design, "completed") => ("Hand off", "handoff"),
-        (_, "handoff") => ("Mark shipped", "shipped"),
-        (_, "blocked") => ("Resume", "in_progress"),
-        _ => return None,
-    })
+/// move you almost always came to the page to make. Work in progress goes
+/// straight to its finish: shipped, handed off, or done when there is nothing
+/// to ship. The finish gets no button; the dropdown is where a reopen lives.
+fn primary_move(track: Track, status: &str, moves: &[&'static str]) -> Option<(&'static str, &'static str)> {
+    let finish: &[(&'static str, &'static str)] = match track {
+        Track::Design => &[("Hand off", "handoff"), ("Mark done", "completed")],
+        Track::Eng => &[("Mark shipped", "shipped"), ("Mark done", "completed")],
+    };
+    match status {
+        "open" => Some(("Start", "in_progress")),
+        "blocked" => Some(("Resume", "in_progress")),
+        "handoff" => Some(("Mark shipped", "shipped")),
+        "in_progress" | "research" => finish.iter().copied().find(|(_, next)| moves.contains(next)),
+        _ => None,
+    }
 }
 
 /// Shipping is the exception to "only the assignee moves it": whoever put the
@@ -1703,24 +1757,29 @@ fn settle_move(net: &mut crate::desktop::net::Net, local: &mut Local) {
     if !local.patching || net.is_loading(PATCH_KEY) {
         return;
     }
-    let Some(result) = net.peek(PATCH_KEY) else {
+    let Some(result) = net.peek(PATCH_KEY).cloned() else {
         return;
     };
+    if let Ok(v) = &result {
+        if str_of(v, "status") != Some("proposed") {
+            net.merge(v);
+        }
+    }
     local.notice = Some(match result {
-        Ok(v) if str_of(v, "status") == Some("proposed") => (
+        Ok(v) if str_of(&v, "status") == Some("proposed") => (
             "Awaiting approval: you do not hold write on this project, so the \
              move was recorded as a proposed change."
                 .to_string(),
             false,
         ),
         Ok(v) => (
-            match str_of(v, "status") {
+            match str_of(&v, "status") {
                 Some(next) => format!("Moved to {}.", status_label(next)),
                 None => "Moved.".to_string(),
             },
             false,
         ),
-        Err(e) => (e.to_string(), true),
+        Err(e) => (e, true),
     });
     local.patching = false;
     invalidate_after_move(net);
@@ -1743,6 +1802,7 @@ fn patch_status(
     if let Some(reason) = reason {
         body["manualReason"] = json!(reason);
     }
+    net.merge(&json!({ "id": task_id, "status": next }));
     // Drop the previous attempt's reply so the notice belongs to this one.
     net.invalidate(PATCH_KEY);
     net.patch(PATCH_KEY, &format!("/api/user/tasks/{task_id}"), body);
@@ -1758,6 +1818,15 @@ fn save_details(
     local: &mut Local,
 ) {
     local.notice = None;
+    let shown: serde_json::Map<String, Value> = body
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| matches!(k.as_str(), "title" | "body" | "priority" | "category" | "folderName"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .chain([("id".to_owned(), json!(task_id))])
+        .collect();
+    net.merge(&Value::Object(shown));
     net.invalidate(DETAILS_KEY);
     net.patch(
         DETAILS_KEY,
@@ -1778,15 +1847,21 @@ fn settle_details(
     if !local.saving || net.is_loading(DETAILS_KEY) {
         return;
     }
-    let (notice, ok) = match net.peek(DETAILS_KEY) {
-        Some(Ok(v)) if str_of(v, "status") == Some("proposed") => (
+    let reply = net.peek(DETAILS_KEY).cloned();
+    if let Some(Ok(v)) = &reply {
+        if str_of(v, "status") != Some("proposed") {
+            net.merge(v);
+        }
+    }
+    let (notice, ok) = match reply {
+        Some(Ok(v)) if str_of(&v, "status") == Some("proposed") => (
             "Awaiting approval: you do not hold write on this project, so the \
              edit was recorded as a proposed change."
                 .to_string(),
             true,
         ),
         Some(Ok(_)) => ("Saved.".to_string(), true),
-        Some(Err(e)) => (e.to_string(), false),
+        Some(Err(e)) => (e, false),
         None => (String::new(), false),
     };
     if !notice.is_empty() {
@@ -1814,11 +1889,7 @@ fn settle_details(
 /// This task, the board, the dashboard and the personal list all show the
 /// status we have just changed.
 pub(super) fn invalidate_after_move(net: &mut crate::desktop::net::Net) {
-    net.invalidate_prefix("task:");
-    net.invalidate_prefix("board:");
-    net.invalidate_prefix("mytasks");
-    net.invalidate("home");
-    net.invalidate(super::chrome::COUNTS);
+    super::board::after_archive(net);
 }
 
 /// The evidence prompt, and the two-step it runs.
@@ -1840,7 +1911,7 @@ fn prompt_panel(
             Some(Ok(_)) => {
                 local.attaching = false;
                 local.prompt = None;
-                net.invalidate(ARTIFACTS_KEY);
+                net.refresh(ARTIFACTS_KEY);
                 local.notice = Some(("Attached.".to_string(), false));
             }
             Some(Err(e)) => {
@@ -1950,8 +2021,8 @@ fn resources(
             local.resource_error = Some(e.to_string());
         }
         local.removing = false;
-        net.invalidate(ARTIFACTS_KEY);
-        net.invalidate(TASK_KEY);
+        net.refresh(ARTIFACTS_KEY);
+        net.refresh(TASK_KEY);
     }
     if can_write {
         dropped_files(ui.ctx(), &local.intake);
@@ -1962,31 +2033,22 @@ fn resources(
     // Code, then design, then everything else; newest first within a kind.
     links.sort_by_key(|r| KIND_ORDER.iter().position(|k| Some(*k) == str_of(r, "kind")).unwrap_or(KIND_ORDER.len()));
     let files: &[Value] = task.get("files").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let uploading = local.intake.working() > 0
+        || QUEUE.with(|q| q.borrow().current.iter().chain(&q.borrow().waiting).any(|(t, _)| t == task_id));
+    if links.is_empty() && files.is_empty() && local.prompt.is_none() && local.resource_error.is_none() && !uploading {
+        return;
+    }
 
-    let mut add = false;
-    let mut pick = false;
+    let mut added = None;
     shell::section_count_with(ui, "Resources", links.len() + files.len(), |ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
         if can_write {
-            if w::ghost(ui, "Upload file").on_hover_text("Screenshots, PDFs or .md files \u{2014} or drop them on the page").clicked() {
-                pick = true;
-            }
-            if w::ghost(ui, "+ Add link").clicked() {
-                add = true;
-            }
+            added = add_menu(ui);
         }
     });
-    if add {
-        local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link]));
-    }
-    if pick {
-        if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Attach files")
-            .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
-            .pick_files()
-        {
-            local.intake.spawn(ui.ctx(), move |ctx| upload_bodies(ctx, &paths));
-        }
+    match added {
+        Some(Add::Link) => local.prompt = Some(Prompt::new(vec![Kind::Pr, Kind::Figma, Kind::Doc, Kind::Commit, Kind::Link])),
+        Some(Add::File) => pick_files(ui.ctx(), local),
+        None => {}
     }
     prompt_panel(ui, net, task_id, local);
 
@@ -2014,15 +2076,9 @@ fn resources(
         return;
     }
     if links.is_empty() && files.is_empty() && going_up.is_empty() && unseen == 0 {
-        let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        w::caption(
-            ui,
-            if dragging {
-                "Drop to attach."
-            } else {
-                "Nothing yet \u{2014} link the PR, Figma or doc, or drop screenshots and .md files here for the agent."
-            },
-        );
+        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+            w::caption(ui, "Drop to attach.");
+        }
         return;
     }
 
@@ -2038,32 +2094,20 @@ fn resources(
         let (images, docs): (Vec<&Value>, Vec<&Value>) =
             files.iter().partition(|f| str_of(f, "mime").is_some_and(|m| m.starts_with("image/")));
         let may_remove = |f: &Value| can_write && (admin || str_of(f, "addedById") == Some(me));
-        if !images.is_empty() || !going_up.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::SM);
-                for f in &images {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        super::triage::thumbnail(ui, net, f);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = space::XS;
-                            faint(ui, &file_caption(f));
-                            if may_remove(f) && w::link(ui, "Remove").clicked() {
-                                drop_file = str_of(f, "id").map(str::to_owned);
-                            }
-                        });
-                    });
-                }
-                for (name, tex) in &going_up {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = space::XXS;
-                        ui.multiply_opacity(0.55);
-                        preview(ui, tex, super::triage::THUMB, name);
-                        faint(ui, "Uploading\u{2026}");
-                    });
-                }
+        for f in &images {
+            if let Some(id) = image_tile(ui, net, f, may_remove(f)) {
+                drop_file = Some(id);
+            }
+            ui.add_space(space::XS);
+        }
+        for (name, tex) in &going_up {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.55);
+                file_tile(ui, name, "Uploading\u{2026}", format!("Uploading {name}"), false, false, |ui, well| {
+                    paint_texture(ui, tex, well);
+                });
             });
-            ui.add_space(space::SM);
+            ui.add_space(space::XS);
         }
         for f in &docs {
             if let Some(id) = doc_tile(ui, net, f, may_remove(f)) {
@@ -2088,6 +2132,37 @@ fn resources(
         net.invalidate(REMOVE_KEY);
         net.send(REMOVE_KEY, reqwest::Method::DELETE, &format!("/api/user/files/{id}"), Value::Null);
         local.removing = true;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Add {
+    Link,
+    File,
+}
+
+fn add_menu(ui: &mut egui::Ui) -> Option<Add> {
+    let response = w::icon_button(ui, egui_phosphor::regular::PLUS, "Add", w::Emphasis::Ghost, true)
+        .on_hover_text("A PR, Figma or doc link, or screenshots, PDFs and .md files \u{2014} files can also be dropped on the page");
+    let mut chosen = None;
+    viz::click_menu(&response, |ui| {
+        if viz::menu_item(ui, "Link\u{2026}", false, None) {
+            chosen = Some(Add::Link);
+        }
+        if viz::menu_item(ui, "File\u{2026}", false, None) {
+            chosen = Some(Add::File);
+        }
+    });
+    chosen
+}
+
+fn pick_files(ctx: &egui::Context, local: &mut Local) {
+    if let Some(paths) = rfd::FileDialog::new()
+        .set_title("Attach files")
+        .add_filter("Screenshots, PDFs and docs", &["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "markdown", "txt"])
+        .pick_files()
+    {
+        local.intake.spawn(ctx, move |ctx| upload_bodies(ctx, &paths));
     }
 }
 
@@ -2246,38 +2321,60 @@ fn link_tile(ui: &mut egui::Ui, row: &Value, width: f32, can_write: bool, confir
     removed
 }
 
-/// A file that is not an image — a markdown doc, a PDF — as a tile. A doc
-/// opens in the app, read as markdown; anything else opens with the Mac's
-/// own viewer. Returns the id to remove when Remove is clicked.
-fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
-    let id = str_of(f, "id").unwrap_or_default().to_owned();
-    let name = str_of(f, "name").unwrap_or("file");
-    let mime = str_of(f, "mime").unwrap_or_default();
-    let readable = mime.starts_with("text/");
+fn paint_texture(ui: &egui::Ui, tex: &egui::TextureHandle, well: egui::Rect) {
+    let natural = tex.size_vec2();
+    let shown = natural * (well.width() / natural.x).min(well.height() / natural.y).min(1.0);
+    egui::Image::new((tex.id(), shown))
+        .corner_radius(radius::SM)
+        .paint_at(ui, egui::Rect::from_center_size(well.center(), shown));
+}
+
+fn file_tile(
+    ui: &mut egui::Ui,
+    name: &str,
+    sub: &str,
+    label: String,
+    may_remove: bool,
+    clickable: bool,
+    paint_well: impl FnOnce(&egui::Ui, egui::Rect),
+) -> (egui::Response, bool) {
     let width = ui.available_width().min(PROSE_W + 160.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, TILE_H), egui::Sense::click());
-    let response = motion::operable(ui, response, radius::MD as f32);
-    let hot = response.hovered() || response.has_focus();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, TILE_H),
+        if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let response = if clickable { motion::operable(ui, response, radius::MD as f32) } else { response };
+    let hot = clickable && (response.hovered() || response.has_focus());
     let p = ui.painter().clone();
     p.rect_filled(rect, radius::MD as f32, if hot { colour::SURFACE_HOVER() } else { colour::SURFACE() });
     p.rect_stroke(rect, radius::MD as f32, egui::Stroke::new(1.0, if hot { colour::LINE_STRONG() } else { colour::LINE() }), egui::StrokeKind::Inside);
     let well = egui::Rect::from_center_size(egui::pos2(rect.left() + space::MD + 16.0, rect.center().y), egui::Vec2::splat(32.0));
-    p.rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
-    crate::desktop::design::glyph::evidence(&p, well.center(), 18.0, "doc", colour::TEXT_2());
+    paint_well(ui, well);
 
-    let mut removed = None;
+    let mut removed = false;
     let right_w = if may_remove { REMOVE_W } else { 0.0 };
     if may_remove {
         let slot = egui::Rect::from_min_max(egui::pos2(rect.right() - right_w - space::SM, rect.top()), egui::pos2(rect.right() - space::SM, rect.bottom()));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if remove_x(&mut child).clicked() {
-            removed = Some(id.clone());
-        }
+        removed = remove_x(&mut child).clicked();
     }
     let text_left = well.right() + space::MD;
     let text_w = (rect.right() - right_w - space::MD - text_left).max(0.0);
     let title_g = w::truncated(ui, name, egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())), colour::TEXT(), text_w);
-    let mut sub = if mime == "text/markdown" { "Markdown".to_owned() } else if mime == "application/pdf" { "PDF".to_owned() } else { "Text".to_owned() };
+    let sub_g = w::truncated(ui, sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
+    let total = title_g.size().y + space::XXS + sub_g.size().y;
+    let top = rect.center().y - total / 2.0;
+    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
+    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, clickable, &label));
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (response, removed)
+}
+
+fn file_sub(f: &Value, kind: &str) -> String {
+    let mut sub = kind.to_owned();
     if let Some(size) = f.get("size").and_then(Value::as_i64) {
         sub += &format!(" \u{00B7} {}", super::triage::file_size(size));
     }
@@ -2285,21 +2382,45 @@ fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, ma
     if !caption.is_empty() {
         sub += &format!(" \u{00B7} {caption}");
     }
-    let sub_g = w::truncated(ui, &sub, egui::FontId::proportional(text::CAPTION), colour::TEXT_MUTED(), text_w);
-    let total = title_g.size().y + space::XXS + sub_g.size().y;
-    let top = rect.center().y - total / 2.0;
-    p.galley(egui::pos2(text_left, top), title_g.clone(), colour::TEXT());
-    p.galley(egui::pos2(text_left, top + title_g.size().y + space::XXS), sub_g, colour::TEXT_MUTED());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Open {name}")));
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    sub
+}
+
+fn image_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("image");
+    super::triage::want(net, &id);
+    let tex = super::triage::texture(ui.ctx(), net, &id);
+    let sub = file_sub(f, "Image");
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open image {name}"), may_remove, true, |ui, well| match &tex {
+        Some(Ok(t)) => paint_texture(ui, t, well),
+        _ => {
+            ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+            crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+        }
+    });
+    if response.clicked() && !removed && !id.is_empty() {
+        super::triage::open_lightbox(ui.ctx(), &id, name);
     }
-    if response.clicked() && removed.is_none() && !id.is_empty() {
+    removed.then_some(id)
+}
+
+fn doc_tile(ui: &mut egui::Ui, net: &mut crate::desktop::net::Net, f: &Value, may_remove: bool) -> Option<String> {
+    let id = str_of(f, "id").unwrap_or_default().to_owned();
+    let name = str_of(f, "name").unwrap_or("file");
+    let mime = str_of(f, "mime").unwrap_or_default();
+    let readable = mime.starts_with("text/");
+    let kind = if mime == "text/markdown" { "Markdown" } else if mime == "application/pdf" { "PDF" } else { "Text" };
+    let sub = file_sub(f, kind);
+    let (response, removed) = file_tile(ui, name, &sub, format!("Open {name}"), may_remove, true, |ui, well| {
+        ui.painter().rect_filled(well, radius::SM as f32, colour::TEXT_MUTED().gamma_multiply(0.14));
+        crate::desktop::design::glyph::evidence(ui.painter(), well.center(), 18.0, "doc", colour::TEXT_2());
+    });
+    if response.clicked() && !removed && !id.is_empty() {
         super::triage::want(net, &id);
         let key = if readable { DOC_VIEW } else { "source:opening" };
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(key), (id.clone(), name.to_owned())));
     }
-    removed
+    removed.then_some(id)
 }
 
 const DOC_VIEW: &str = "task:doc-view";
@@ -2325,7 +2446,12 @@ fn doc_viewer(ctx: &egui::Context, net: &crate::desktop::net::Net) {
         ui.add_space(space::MD);
         match net.bytes(&super::triage::file_key(&id)) {
             Some(Ok(bytes)) => {
-                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.65).show(ui, |ui| {
+                let tallest = ctx.content_rect().height() * 0.65;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .min_scrolled_height(tallest)
+                    .max_height(tallest)
+                    .show(ui, |ui| {
                     super::mrkdwn::show(ui, &String::from_utf8_lossy(bytes), colour::TEXT());
                     shell::edge_scroll(ui);
                 });
@@ -2568,14 +2694,20 @@ fn activity(
     task: &Value,
     delegate: Option<&Value>,
     private: bool,
+    tell: Option<&str>,
     local: &mut Local,
 ) {
     if local.posting_note && !net.is_loading(NOTE_KEY) {
-        match net.peek(NOTE_KEY) {
-            Some(Ok(_)) => {
+        match net.peek(NOTE_KEY).cloned() {
+            Some(Ok(note)) => {
                 local.posting_note = false;
                 local.note.clear();
-                net.invalidate(NOTES_KEY);
+                net.edit(NOTES_KEY, |v| {
+                    if let Some(all) = v.as_array_mut() {
+                        all.push((*note).clone());
+                    }
+                });
+                net.refresh(NOTES_KEY);
             }
             Some(Err(e)) => {
                 local.note_error = Some(e.to_string());
@@ -2589,37 +2721,59 @@ fn activity(
     let all: &[Value] = all.as_deref().and_then(Value::as_array).map_or(&[], Vec::as_slice);
     shell::section(ui, "Activity");
 
+    let to_agent = tell.is_some() && !local.to_team;
+    let busy = if to_agent { local.agent_busy.is_some() } else { local.posting_note };
     let mut send = false;
     ui.scope(|ui| {
         ui.set_max_width(PROSE_W.min(ui.available_width()));
-        let box_ = w::field_multiline(
-            ui,
-            "",
-            &mut local.note,
-            2,
-            "Leave a note for the team\u{2026} Cmd+Enter to post",
-        );
-        let ready = !local.note.trim().is_empty() && !local.posting_note;
+        let (draft, hint) = if to_agent {
+            (&mut local.session.instruction, format!("Tell {}\u{2026}  Cmd+Enter to send", tell.unwrap_or_default()))
+        } else {
+            (&mut local.note, "Note to everyone on this task, @name to bring someone in\u{2026} Cmd+Enter to post".to_owned())
+        };
+        let box_ = w::field_multiline(ui, "", draft, 2, &hint);
+        let empty = draft.trim().is_empty();
+        let ready = !empty && !busy;
         if ready && box_.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
             send = true;
         }
-        if let Some(err) = &local.note_error {
-            ui.add_space(space::XS);
-            w::error(ui, err);
+        if !to_agent {
+            if let Some(err) = &local.note_error {
+                ui.add_space(space::XS);
+                w::error(ui, err);
+            }
         }
-        // Only once something is typed: an empty box with a dead button under
-        // it was half the section's height for nothing.
-        if !local.note.trim().is_empty() || local.posting_note {
-            ui.add_space(space::SM);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let label = if local.posting_note { "Posting\u{2026}" } else { "Post" };
-                if w::primary(ui, label, ready).clicked() {
-                    send = true;
+        ui.add_space(space::SM);
+        ui.horizontal(|ui| {
+            if let Some(agent) = tell {
+                ui.spacing_mut().item_spacing.x = space::SM;
+                w::caption(ui, "To");
+                let names = ["Team", agent];
+                if let Some(i) = c::tabs(ui, &names, usize::from(to_agent)) {
+                    local.to_team = i == 0;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match (to_agent, busy) {
+                    (true, _) => format!("Send to {}", tell.unwrap_or_default()),
+                    (false, true) => "Posting\u{2026}".to_owned(),
+                    (false, false) => "Post".to_owned(),
+                };
+                let response = if to_agent { w::secondary(ui, &label, ready) } else { w::primary(ui, &label, ready) };
+                if to_agent && empty {
+                    response.clone().on_disabled_hover_text("Write the instruction first.");
+                }
+                send |= response.clicked();
+                if to_agent {
+                    face::private_label(ui);
                 }
             });
-        }
+        });
     });
-    if send {
+    if send && to_agent {
+        let text = local.session.instruction.trim().to_owned();
+        agent_action(net, task_id, session::Ask::Instruct(text), local);
+    } else if send {
         local.note_error = None;
         net.invalidate(NOTE_KEY);
         net.post(

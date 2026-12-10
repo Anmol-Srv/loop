@@ -35,26 +35,39 @@ const TASK_LONG: &str = "22222222-0000-0000-0000-000000000006";
 const TASK_LONG_AGENT: &str = "22222222-0000-0000-0000-000000000007";
 
 const SHOTS: &[Shot] = &[
+    Shot { name: "inbox", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-question", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-snooze", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-dismiss", tab: Tab::Inbox, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-settle", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "home", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "mytasks", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "mytasks-board", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
+    Shot { name: "alltasks", tab: Tab::AllTasks, project: None, task: None, signed_in: true },
     Shot { name: "settings", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "settings-autopilot", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "settings-folders", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "settings-members", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "settings-account", tab: Tab::Settings, project: None, task: None, signed_in: true },
+    Shot { name: "agents", tab: Tab::Agents, project: None, task: None, signed_in: true },
+    Shot { name: "todo", tab: Tab::Todo, project: None, task: None, signed_in: true },
     Shot { name: "account-menu", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "projects", tab: Tab::Projects, project: None, task: None, signed_in: true },
     Shot { name: "project", tab: Tab::Projects, project: Some(LEAD_RATING), task: None, signed_in: true },
     Shot { name: "project-overdue", tab: Tab::Projects, project: Some(CHECKOUT), task: None, signed_in: true },
     Shot { name: "task", tab: Tab::Home, project: None, task: Some(TASK_IN_PROGRESS), signed_in: true },
     Shot { name: "task-shipped", tab: Tab::Home, project: None, task: Some(TASK_SHIPPED), signed_in: true },
+    Shot { name: "task-archive", tab: Tab::Home, project: None, task: Some(TASK_IN_PROGRESS), signed_in: true },
     Shot { name: "task-agent", tab: Tab::Home, project: None, task: Some(TASK_AGENT), signed_in: true },
     Shot { name: "task-handoff", tab: Tab::Home, project: None, task: Some(TASK_HANDOFF), signed_in: true },
     Shot { name: "long-task", tab: Tab::Home, project: None, task: Some(TASK_LONG), signed_in: true },
     Shot { name: "long-agent", tab: Tab::Home, project: None, task: Some(TASK_LONG_AGENT), signed_in: true },
     Shot { name: "long-project", tab: Tab::Projects, project: Some(LONG_PROJECT), task: None, signed_in: true },
     Shot { name: "long-projects", tab: Tab::Projects, project: None, task: None, signed_in: true },
-    Shot { name: "long-mytasks", tab: Tab::AllTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "newtask-held", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
     Shot { name: "notifications", tab: Tab::MyTasks, project: None, task: None, signed_in: true },
+    Shot { name: "inbox-settled", tab: Tab::Inbox, project: None, task: None, signed_in: true },
     Shot { name: "login", tab: Tab::Home, project: None, task: None, signed_in: false },
     Shot { name: "palette", tab: Tab::Home, project: None, task: None, signed_in: true },
     Shot { name: "login-error", tab: Tab::Home, project: None, task: None, signed_in: false },
@@ -88,14 +101,39 @@ fn stage(shot: &Shot, app: &mut App) {
 
 /// Clicks a `Shot` needs once the page has loaded: popups only exist after
 /// one, and a render that starts every page closed never shows them.
-fn interact(shot: &Shot, harness: &mut Harness<'_>) {
-    let click = match shot.name {
-        "mytasks-board" => harness.query_by_label("Board view"),
-        "account-menu" => harness.query_by_label_contains("Account:"),
-        "newtask" | "newtask-held" => harness.query_by_label("New task"),
-        "notifications" => harness.query_by_label_contains("unread"),
+fn interact(shot: &Shot, narrow: bool, harness: &mut Harness<'_>) {
+    const FILED: &str = "Learners cannot submit assignments on the PM cohort";
+    const ASSIGNED: &str = "Wire the new rating fields";
+    let first = match shot.name {
+        "inbox" | "inbox-dismiss" | "inbox-snooze" => Some(FILED),
+        "inbox-settle" | "inbox-settled" => Some(ASSIGNED),
         _ => None,
     };
+    if let Some(node) = first.and_then(|l| harness.query_by_label(l)) {
+        node.click();
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+        if narrow && shot.name != "inbox-dismiss" {
+            if let Some(back) = harness.query_all_by_label("Inbox").last() {
+                back.click();
+            }
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(25));
+                harness.step();
+            }
+        }
+    }
+    if shot.name == "inbox-settled" {
+        if let Some(settle) = harness.query_by_label("Settle") {
+            settle.click();
+        }
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+    }
     if shot.name == "notifications" {
         use acp_server::desktop::design::widgets as w;
         w::popup(
@@ -104,7 +142,28 @@ fn interact(shot: &Shot, harness: &mut Harness<'_>) {
                 .detail("It reads the task and sends you a plan to approve before it builds anything."),
         );
         w::toast(&harness.ctx, "Copied.", false);
+        for _ in 0..6 {
+            harness.step();
+        }
     }
+    let click = match shot.name {
+        "mytasks-board" => harness.query_by_label("Board view"),
+        "account-menu" => harness.query_by_label_contains("Account:"),
+        "settings-autopilot" => harness.query_by_label("Autopilot"),
+        "settings-folders" => harness.query_by_label("Folders"),
+        "settings-members" => harness.query_by_label("Members"),
+        "settings-account" => harness.query_all_by_label("Account").next(),
+        "newtask" | "newtask-held" => harness.query_by_label("New task"),
+        "inbox-question" => harness.query_by_label("Cart totals API"),
+        "inbox-snooze" => harness.query_by_label("Snooze"),
+        "inbox-dismiss" => harness.query_by_label("Dismiss"),
+        "inbox-settle" => harness.query_by_label("Settle"),
+        "task-archive" => harness.query_all_by_label("More actions").next(),
+        "inbox-settled" => harness
+            .query_all_by(|n| n.label().as_deref() == Some("Settled") && n.role() == egui::accesskit::Role::Button)
+            .next(),
+        _ => None,
+    };
     if let Some(node) = click {
         node.click();
         for _ in 0..6 {
@@ -119,6 +178,18 @@ fn interact(shot: &Shot, harness: &mut Harness<'_>) {
         harness.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(shot)));
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(25));
+            harness.step();
+        }
+    }
+    if shot.name == "task-archive" {
+        harness.get_by_label("Archive\u{2026}").click();
+        for _ in 0..3 {
+            harness.step();
+        }
+        if let Some(confirm) = harness.query_all_by_label("Archive").last() {
+            confirm.hover();
+        }
+        for _ in 0..3 {
             harness.step();
         }
     }
@@ -163,7 +234,8 @@ fn pages() {
             continue;
         }
         for (width, label) in WIDTHS {
-            render(shot, width, label, &url, &token);
+            std::thread::scope(|s| s.spawn(|| render(shot, width, label, &url, &token)).join())
+                .expect("render panicked");
         }
     }
 }
@@ -203,8 +275,35 @@ fn render(shot: &Shot, width: f32, label: &str, url: &str, token: &str) {
             slot.as_mut().unwrap().frame(ui);
         });
 
-    // Step until every request has landed and a few quiet frames have passed,
-    // so what is drawn is the loaded page rather than its spinner.
+    settle(&mut harness, &app);
+
+    interact(shot, label == "narrow", &mut harness);
+
+    // RENDER_TAG keeps a second palette's shots beside the first, not over them.
+    let tag = std::env::var("RENDER_TAG").map(|t| format!("-{t}")).unwrap_or_default();
+    let path = format!("docs/design-mocks/render/pages/{}-{label}{tag}.png", shot.name);
+    harness.render().expect("render").save(&path).expect("write png");
+    eprintln!("wrote {path}");
+    let put_back = match shot.name {
+        "inbox-settle" => harness.query_by_label("Undo"),
+        "inbox-settled" => harness.query_by_label("Move to Inbox"),
+        _ => None,
+    };
+    if let Some(button) = put_back {
+        button.click();
+        settle(&mut harness, &app);
+    }
+    if shot.name == "mytasks-board" {
+        if let Some(list) = harness.query_by_label("List view") {
+            list.click();
+            harness.step();
+        }
+    }
+}
+
+/// Step until every request has landed and a few quiet frames have passed,
+/// so what is drawn is the loaded page rather than its spinner.
+fn settle(harness: &mut Harness<'_>, app: &RefCell<Option<App>>) {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut quiet = 0;
     while quiet < 6 && Instant::now() < deadline {
@@ -218,12 +317,4 @@ fn render(shot: &Shot, width: f32, label: &str, url: &str, token: &str) {
             .unwrap_or(false);
         quiet = if busy { 0 } else { quiet + 1 };
     }
-
-    interact(shot, &mut harness);
-
-    // RENDER_TAG keeps a second palette's shots beside the first, not over them.
-    let tag = std::env::var("RENDER_TAG").map(|t| format!("-{t}")).unwrap_or_default();
-    let path = format!("docs/design-mocks/render/pages/{}-{label}{tag}.png", shot.name);
-    harness.render().expect("render").save(&path).expect("write png");
-    eprintln!("wrote {path}");
 }

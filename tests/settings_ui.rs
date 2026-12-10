@@ -88,9 +88,10 @@ impl Page<'_> {
     fn button(&mut self, label: &str) {
         self.click(egui::accesskit::Role::Button, label);
     }
-    /// A request is out: `Net::inflight` has at least one `true`.
+    /// A folder change is out. Only the folder action counts: the page's own
+    /// loads stay in flight against the silent server.
     fn request_out(&self) -> bool {
-        self.app.borrow().as_ref().unwrap().net.as_ref().unwrap().inflight.values().any(|b| *b)
+        self.app.borrow().as_ref().unwrap().net.as_ref().unwrap().inflight.get("settings:folders:action") == Some(&true)
     }
 }
 
@@ -99,7 +100,10 @@ fn silent_server() -> &'static str {
     URL.get_or_init(|| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        std::mem::forget(listener);
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
         url
     })
 }
@@ -140,7 +144,6 @@ fn page<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures, tab: Tab, tas
 
 // ------------------------------------------------------------------ the Settings page
 
-/// Settings opens on Profile; Folders is its second tab.
 fn folders_tab<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures) -> Page<'a> {
     let mut p = page(app, fixtures, Tab::Settings, None);
     p.harness.get_by_label("Folders").click();
@@ -149,13 +152,16 @@ fn folders_tab<'a>(app: &'a RefCell<Option<App>>, fixtures: &'a Fixtures) -> Pag
 }
 
 #[test]
-fn settings_opens_on_the_profile() {
+fn settings_opens_on_appearance_and_account_holds_workspaces_and_updates() {
     let f = base();
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Settings, None);
-    assert!(p.has("Appearance"));
+    let mut p = page(&app, &f, Tab::Settings, None);
     assert!(p.has("Dark theme") && p.has("Light theme") && p.has("System theme"));
     assert!(p.has("Sky accent"));
+    p.harness.get_by_label("Account").click();
+    p.steps(3);
+    assert!(p.has("Workspaces") && p.has("Add workspace") && p.has("Claude Code skills"));
+    assert!(p.harness.query_by_label("Updates").is_none(), "Updates lives inside Account");
 }
 
 #[test]
@@ -167,7 +173,7 @@ fn folders_list_with_a_default_badge_and_the_helper_copy() {
     assert!(p.has("/Users/anmol/code/mycohort-api"));
     assert!(p.has("dr-doom"));
     assert!(p.has("Default"), "the default badge");
-    assert!(p.harness.query_by_label_contains("Folders your agent can work in").is_some());
+    assert!(p.has("Where your agent works when a task has no project."));
 }
 
 #[test]
@@ -175,7 +181,7 @@ fn adding_a_folder_validates_before_it_sends() {
     let f = base();
     let app = RefCell::new(None);
     let mut p = folders_tab(&app, &f);
-    p.button("+ Add folder");
+    p.button("Add folder");
 
     // Nothing typed: Add stays off.
     assert!(p.harness.get_by_label("Add").accesskit_node().is_disabled());

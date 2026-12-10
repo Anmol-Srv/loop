@@ -75,6 +75,7 @@ pub async fn create(
     record(&mut tx, actor, TargetType::Task, task.id, Op::Create, patch).await?;
 
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -210,12 +211,13 @@ async fn move_task(
     // A task is moved by the person it is assigned to; an admin can override,
     // which is what an admin is for. Shipping is the exception: it records a
     // fact about production rather than about ownership, so anyone who knows
-    // it went out may say so — but only from `completed`, which the table
-    // enforces. Checked here, not in the route, so the CLI and a replayed
-    // proposal obey the same rule.
+    // it went out may say so, but only along the table and with the PR or
+    // commit attached. Checked here, not in the route, so the CLI and a
+    // replayed proposal obey the same rule.
     let mine = actor.person_id.is_some() && assignee == actor.person_id;
     // The holder (or an admin) moving by hand goes anywhere on the track; a
-    // teammate's ship still comes only from `completed`, through the table.
+    // teammate's ship goes through the table, and a typed reason is not
+    // evidence when it comes from someone who does not hold the task.
     let reason = if free && (admin || mine) {
         let to = free_moves(department, needs_change, &current);
         if !to.contains(&status.as_str()) {
@@ -227,7 +229,7 @@ async fn move_task(
         }
         manual_reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty())
     } else {
-        check_move(department, needs_change, &current, &status, &attached, manual_reason)?
+        check_move(department, needs_change, &current, &status, &attached, manual_reason.filter(|_| admin || mine))?
     };
     if !admin && !mine && !ANYONE.contains(&status.as_str()) {
         return Err(AppError::Forbidden(
@@ -241,7 +243,7 @@ async fn move_task(
     let finished = status == terminal_of(department, needs_change);
     let task: Task = sqlx::query_as(&format!(
         "UPDATE task SET status = $2, updated_at = now(),
-                manual_reason = $4,
+                manual_reason = $4, blocked_from = NULL,
                 done_at = CASE WHEN $3 THEN coalesce(done_at, now()) ELSE NULL END,
                 -- Completed or shipped ends the agent's part, whoever moved it:
                 -- the watcher stops running a task whose agent state is done.
@@ -362,6 +364,7 @@ pub async fn assign(
     record(&mut tx, actor, TargetType::Task, task.id, Op::Update, patch).await?;
 
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -840,6 +843,7 @@ pub async fn update_details(
 
     record(&mut tx, actor, TargetType::Task, id, Op::Update, patch).await?;
     tx.commit().await?;
+    super::autopilot::route(state, task.id).await;
     Ok(Outcome::Applied { entity: task })
 }
 
@@ -894,6 +898,9 @@ pub async fn triage(
             .await?;
     }
     tx.commit().await?;
+    if accept {
+        super::autopilot::route(state, id).await;
+    }
     get(state, id, actor.person_id).await
 }
 

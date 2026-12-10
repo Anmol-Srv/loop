@@ -29,6 +29,9 @@ pub(super) enum Pick {
     Dismiss,
     /// Into another project (id, name), or out of any (`None`).
     Project(Option<(String, String)>),
+    Edit,
+    CopyHandover,
+    NeedsChange(bool),
 }
 
 /// Who is looking, as far as a menu needs to know.
@@ -97,8 +100,14 @@ pub(super) fn project_items(
     if row && viz::menu_item(ui, "Open", false, None) {
         pick = Some(Pick::Open);
     }
+    if !row && viz::menu_item(ui, "Edit", false, (!can_write).then_some(READ_ONLY)) {
+        pick = Some(Pick::Edit);
+    }
     copy(ui, "Copy name", str_at(p, "name"));
     copy(ui, "Copy ID", str_at(p, "id"));
+    if !str_at(p, "key").is_empty() {
+        copy(ui, "Copy key", str_at(p, "key"));
+    }
     viz::menu_rule(ui);
     pick.or(lifecycle(ui, p, can_write, "project", None))
 }
@@ -110,6 +119,27 @@ pub(super) fn task_items(ui: &mut egui::Ui, t: &Value, viewer: &Viewer, row: boo
     if row && viz::menu_item(ui, "Open", false, None) {
         pick = Some(Pick::Open);
     }
+    let mine = !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me;
+    if !row {
+        if viz::menu_item(ui, "Edit", false, (!viewer.can_write).then_some(READ_ONLY)) {
+            pick = Some(Pick::Edit);
+        }
+        if mine && !held(t) && viz::menu_item(ui, "Copy hand-over", false, None) {
+            pick = Some(Pick::CopyHandover);
+        }
+        let needs_change = t.get("needsChange").and_then(Value::as_bool).unwrap_or(true);
+        let design = str_at(t, "discipline") == "design";
+        let word = match (needs_change, design) {
+            (true, true) => "No design change",
+            (true, false) => "No code change",
+            (false, true) => "Needs a handoff",
+            (false, false) => "Needs a PR",
+        };
+        if viz::menu_item(ui, word, false, (!viewer.can_write).then_some(READ_ONLY)) {
+            pick = Some(Pick::NeedsChange(!needs_change));
+        }
+        viz::menu_rule(ui);
+    }
     if str_at(t, "status") == "triage" {
         if let Some(p) = triage_items(ui, t, viewer) {
             pick = Some(p);
@@ -117,7 +147,7 @@ pub(super) fn task_items(ui: &mut egui::Ui, t: &Value, viewer: &Viewer, row: boo
         viz::menu_rule(ui);
     }
     // Only the assignee hands off or takes back — the task page's rule.
-    if !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me {
+    if mine {
         if held(t) {
             if viz::menu_item(ui, "Take back", false, None) {
                 pick = Some(Pick::TakeBack);
@@ -264,6 +294,32 @@ pub(super) fn held(t: &Value) -> bool {
         .is_some_and(|d| !matches!(str_at(d, "state"), "done" | "stopped"))
 }
 
+pub(super) fn can_hand_off(t: &Value, viewer: &Viewer) -> bool {
+    let mine = !viewer.me.is_empty() && str_at(t, "assigneePersonId") == viewer.me;
+    mine && !held(t) && !finished(t) && str_at(t, "status") != "triage" && !viewer.agents.is_empty()
+}
+
+pub(super) fn hand_off_button(ui: &mut egui::Ui, viewer: &Viewer, key: bool, enabled: bool) -> Option<Pick> {
+    let response = w::keyed(ui, "Hand off", "H", w::Emphasis::Primary, enabled);
+    match viewer.agents.as_slice() {
+        [(id, name)] => (enabled && (response.clicked() || key)).then(|| Pick::Handoff(id.clone(), name.clone())),
+        many => {
+            if enabled && key {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+            }
+            let mut pick = None;
+            viz::click_menu(&response, |ui| {
+                for (id, name) in many {
+                    if viz::menu_item(ui, name, false, None) {
+                        pick = Some(Pick::Handoff(id.clone(), name.clone()));
+                    }
+                }
+            });
+            pick
+        }
+    }
+}
+
 pub(super) fn finished(t: &Value) -> bool {
     t.get("doneAt").is_some_and(|v| !v.is_null()) || str_at(t, "status") == "dropped"
 }
@@ -341,6 +397,14 @@ struct Ask {
     id: String,
     title: String,
     act: Act,
+    agent: Option<String>,
+}
+
+fn holder(t: &Value) -> Option<String> {
+    held(t).then(|| {
+        let name = t.get("delegate").map(|d| str_at(d, "name")).unwrap_or_default();
+        if name.is_empty() { "its agent".to_owned() } else { name.to_owned() }
+    })
 }
 
 #[derive(Clone)]
@@ -360,6 +424,7 @@ pub struct Tasks {
     dismiss: Option<(String, String, String)>,
     handoff: Option<Handoff>,
     take_back: Option<(String, String, String)>,
+    archive_after_take_back: Option<Ask>,
     /// The task a triage decision is out for, so its row can say so.
     pub(super) deciding: Option<String>,
     /// What to say when the reply lands, and the task's id if it deletes it.
@@ -380,17 +445,19 @@ impl Tasks {
         let path = format!("/api/user/tasks/{id}");
         net.invalidate(KEY);
         let done = match pick {
-            Pick::Open => return,
+            Pick::Open | Pick::Edit | Pick::CopyHandover => return,
             Pick::Act(act @ (Act::Archive | Act::Delete)) => {
                 self.ask = Some(Ask {
                     id,
                     title: str_at(t, "title").to_owned(),
                     act,
+                    agent: holder(t).filter(|_| act == Act::Archive),
                 });
                 return;
             }
             // Undone as easily as it was done, so it does not ask.
             Pick::Act(Act::Restore) => {
+                put_away(net, &id, Value::Null);
                 net.post(KEY, &format!("{path}/restore"), json!({}));
                 "Restored.".to_owned()
             }
@@ -412,10 +479,15 @@ impl Tasks {
                 return;
             }
             Pick::Accept(into) => {
-                let body = match &into {
-                    Some((project, _)) => json!({ "projectId": project }),
-                    None => json!({}),
+                let (body, shown) = match &into {
+                    Some((project, name)) => (
+                        json!({ "projectId": project }),
+                        json!({ "id": id, "status": "open", "projectId": project, "projectName": name }),
+                    ),
+                    None => (json!({}), json!({ "id": id, "status": "open" })),
                 };
+                decided(net, &id, &shown);
+                super::inbox::handled(net, &id);
                 net.post(KEY, &format!("{path}/accept"), body);
                 self.deciding = Some(id);
                 match into {
@@ -430,8 +502,18 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                net.merge(&json!({ "id": id, "priority": p }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 format!("Priority set to P{p}.")
+            }
+            Pick::NeedsChange(v) => {
+                let at = str_at(t, "updatedAt");
+                let mut body = json!({ "needsChange": v });
+                if !at.is_empty() {
+                    body["expectedUpdatedAt"] = json!(at);
+                }
+                net.patch(KEY, &format!("{path}/details"), body);
+                if v { "It needs a change to finish now." } else { "It finishes at Done now, with nothing to ship." }.to_owned()
             }
             Pick::Project(into) => {
                 let at = str_at(t, "updatedAt");
@@ -440,6 +522,8 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                let name = into.as_ref().map(|(_, name)| name.as_str());
+                net.merge(&json!({ "id": id, "projectId": to, "projectName": name }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 match into {
                     Some((_, name)) => format!("Moved to {name}."),
@@ -452,6 +536,7 @@ impl Tasks {
                 if !at.is_empty() {
                     body["expectedUpdatedAt"] = json!(at);
                 }
+                net.merge(&json!({ "id": id, "folderName": name }));
                 net.patch(KEY, &format!("{path}/details"), body);
                 match &name {
                     Some(n) => format!("Folder set to {n}."),
@@ -462,9 +547,36 @@ impl Tasks {
         self.sent = Some((done, None));
     }
 
+    pub(super) fn archive_now(&mut self, net: &mut Net, t: &Value, act: Act) {
+        self.send(net, Ask { id: str_at(t, "id").to_owned(), title: str_at(t, "title").to_owned(), act, agent: holder(t).filter(|_| act == Act::Archive) });
+    }
+
+    pub(super) fn dismiss_now(&mut self, net: &mut Net, id: &str, reason: &str) {
+        let reason = reason.trim();
+        let body = if reason.is_empty() {
+            json!({})
+        } else {
+            json!({ "reason": reason })
+        };
+        net.invalidate(KEY);
+        decided(net, id, &json!({ "id": id, "status": "dropped" }));
+        super::inbox::handled(net, id);
+        net.post(KEY, &format!("/api/user/tasks/{id}/dismiss"), body);
+        self.deciding = Some(id.to_owned());
+        self.sent = Some(("Dismissed.".to_owned(), None));
+    }
+
     fn send(&mut self, net: &mut Net, a: Ask) {
         let path = format!("/api/user/tasks/{}", a.id);
         net.invalidate(KEY);
+        if a.agent.is_some() {
+            net.merge(&json!({ "id": a.id, "delegate": null }));
+            net.post(KEY, &format!("{path}/takeback"), json!({}));
+            self.sent = Some((String::new(), None));
+            self.archive_after_take_back = Some(Ask { agent: None, ..a });
+            return;
+        }
+        put_away(net, &a.id, json!(chrono::Utc::now().to_rfc3339()));
         match a.act {
             Act::Delete => net.send(KEY, reqwest::Method::DELETE, &path, Value::Null),
             _ => net.post(KEY, &format!("{path}/archive"), json!({})),
@@ -476,6 +588,22 @@ impl Tasks {
     }
 }
 
+fn decided(net: &mut Net, id: &str, shown: &Value) {
+    net.merge(shown);
+    super::home::handled(net, id, Some("triage"));
+    net.edit(super::chrome::COUNTS, |c| {
+        if let Some(n) = c.get("triage").and_then(Value::as_i64) {
+            c["triage"] = json!((n - 1).max(0));
+        }
+    });
+}
+
+fn put_away(net: &mut Net, id: &str, archived_at: Value) {
+    net.drop_where(|x| str_at(x, "id") == id);
+    super::home::handled(net, id, None);
+    net.merge(&json!({ "id": id, "archivedAt": archived_at }));
+}
+
 /// Fold in the reply to a task action and ask for the yes one needs. Once a
 /// frame, from the shell, so the dialog sits over whichever page asked.
 /// Returns the id of a task just deleted, so its page can leave.
@@ -483,13 +611,22 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let mut gone = None;
     if let Some((done, deletes)) = s.sent.take_if(|_| !net.is_loading(KEY)) {
         s.deciding = None;
-        match net.peek(KEY) {
-            Some(Ok(v)) if str_at(v, "status") == "proposed" => w::toast(
+        let next = s.archive_after_take_back.take();
+        match net.peek(KEY).cloned() {
+            Some(Ok(v)) if next.is_some() => {
+                net.merge(&v);
+                if let Some(a) = next {
+                    s.send(net, a);
+                }
+                return gone;
+            }
+            Some(Ok(v)) if str_at(&v, "status") == "proposed" => w::toast(
                 ctx,
                 "Awaiting approval: you do not hold write on this project, so it was recorded as a proposed change.",
                 false,
             ),
-            Some(Ok(_)) => {
+            Some(Ok(v)) => {
+                net.merge(&v);
                 match s.pop.take() {
                     Some(p) => w::popup(ctx, p),
                     None => w::toast(ctx, done, false),
@@ -498,13 +635,13 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
             }
             Some(Err(e)) => {
                 s.pop = None;
-                w::toast(ctx, e.clone(), true)
+                w::toast(ctx, e, true)
             }
             None => {}
         }
         net.invalidate(KEY);
         after_archive(net);
-        net.invalidate(AGENTS_KEY);
+        net.refresh(AGENTS_KEY);
     }
 
     dismiss_dialog(ctx, net, s);
@@ -513,13 +650,18 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
     let Some(a) = s.ask.clone() else { return gone };
     let (mut go, mut close) = (false, false);
     let delete = a.act == Act::Delete;
-    let modal = super::agents::dialog(ctx, "task:confirm", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:confirm", super::agents::DIALOG_W * 0.8, |ui| {
         let verb = if delete { "Delete" } else { "Archive" };
-        super::agents::heading(ui, &format!("{verb} \u{201c}{}\u{201d}?", a.title));
+        match &a.agent {
+            Some(agent) => super::agents::heading(ui, &format!("Take \u{201c}{}\u{201d} back from {agent} and archive it?", a.title)),
+            None => super::agents::heading(ui, &format!("{verb} \u{201c}{}\u{201d}?", a.title)),
+        }
         ui.add_space(space::XS);
         w::muted(
             ui,
-            if delete {
+            if a.agent.is_some() {
+                "The agent stops and loses access to the task. Its updates stay in Activity."
+            } else if delete {
                 "Its notes, run log and links go with it. This cannot be undone \u{2014} archive it instead to keep it."
             } else {
                 "It leaves the board, Home and everyone\u{2019}s task lists. Restore it from its menu any time."
@@ -530,8 +672,10 @@ pub(super) fn settle(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) -> Optio
             ui.spacing_mut().item_spacing.x = space::SM;
             go = if delete {
                 w::danger(ui, "Delete task", true)
+            } else if a.agent.is_some() {
+                w::danger(ui, "Take back and archive", true)
             } else {
-                w::primary(ui, "Archive", true)
+                w::danger(ui, "Archive", true)
             }
             .clicked();
             close = w::ghost(ui, "Cancel").clicked();
@@ -553,12 +697,12 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:dismiss", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:dismiss", super::agents::DIALOG_W * 0.8, |ui| {
         super::agents::heading(ui, &format!("Dismiss \u{201c}{title}\u{201d}?"));
         ui.add_space(space::XS);
         w::muted(
             ui,
-            "It leaves triage as dropped. The agent will not file this message again.",
+            "It is dropped and leaves the Inbox. The agent will not file this message again.",
         );
         ui.add_space(space::LG);
         let field = w::field(
@@ -574,21 +718,13 @@ fn dismiss_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         ui.add_space(space::XL);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
-            go |= w::primary(ui, "Dismiss", true).clicked();
+            go |= w::danger(ui, "Dismiss", true).clicked();
             close = w::ghost(ui, "Cancel").clicked();
         });
     });
     if go {
-        let reason = reason.trim();
-        let body = if reason.is_empty() {
-            json!({})
-        } else {
-            json!({ "reason": reason })
-        };
-        net.invalidate(KEY);
-        net.post(KEY, &format!("/api/user/tasks/{id}/dismiss"), body);
-        s.deciding = Some(std::mem::take(id));
-        s.sent = Some(("Dismissed.".to_owned(), None));
+        let (id, reason) = (std::mem::take(id), std::mem::take(reason));
+        s.dismiss_now(net, &id, &reason);
         s.dismiss = None;
     } else if close || modal.should_close() {
         s.dismiss = None;
@@ -603,7 +739,7 @@ fn handoff_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:handoff", super::agents::DIALOG_W, |ui| {
+    let modal = w::popover(ctx, "task:handoff", super::agents::DIALOG_W, |ui| {
         super::agents::heading(ui, &format!("Hand off to {}", h.agent_name));
         ui.add_space(space::MD);
         let field = w::field_multiline(
@@ -629,6 +765,15 @@ fn handoff_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         let h = s.handoff.take().expect("checked above");
         let brief = h.brief.trim();
         net.invalidate(KEY);
+        net.merge(&json!({
+            "id": h.task,
+            "delegate": {
+                "id": h.agent_id,
+                "name": h.agent_name,
+                "state": "handed_off",
+                "delegatedAt": chrono::Utc::now().to_rfc3339(),
+            },
+        }));
         net.post(
             KEY,
             &format!("/api/user/tasks/{}/handoff", h.task),
@@ -649,7 +794,7 @@ fn take_back_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
         return;
     };
     let (mut go, mut close) = (false, false);
-    let modal = super::agents::dialog(ctx, "task:takeback", super::agents::DIALOG_W * 0.8, |ui| {
+    let modal = w::popover(ctx, "task:takeback", super::agents::DIALOG_W * 0.8, |ui| {
         super::agents::heading(ui, &format!("Take \u{201c}{title}\u{201d} back from {agent}?"));
         ui.add_space(space::XS);
         w::muted(
@@ -668,6 +813,7 @@ fn take_back_dialog(ctx: &egui::Context, net: &mut Net, s: &mut Tasks) {
     if go {
         s.take_back = None;
         net.invalidate(KEY);
+        net.merge(&json!({ "id": id, "delegate": null }));
         net.post(KEY, &format!("/api/user/tasks/{id}/takeback"), json!({}));
         s.sent = Some(("Taken back \u{2014} the agent no longer has this task.".to_owned(), None));
         s.pop = Some(

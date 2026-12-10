@@ -179,7 +179,7 @@ fn page<'a>(
 fn task_fixtures(state: &str) -> Fixtures {
     let mut f = base();
     let (target, last) = match state {
-        "in_review" => (json!("completed"), submission()),
+        "in_review" => (json!("shipped"), submission()),
         _ => (Value::Null, question()),
     };
     f.push(("task:one", task(delegate(state), target)));
@@ -263,9 +263,10 @@ fn question_takes_an_answer() {
     let app = RefCell::new(None);
     let fixtures = task_fixtures("needs_input");
     let mut p = page(&app, &fixtures, Tab::Home, Some(TASK), 1440.0, false);
-    assert!(p.harness.query_by_label("asked").is_some());
-    assert!(p.harness.query_by_label("Needs input").is_some());
-    assert!(p.harness.query_by_label("Take back").is_some());
+    assert!(p.harness.query_by_label("asks").is_some(), "the question is pinned under the header");
+    assert!(p.harness.query_by_label("asked").is_none(), "and Activity does not repeat it");
+    assert!(p.harness.query_by_label("Hermes (Anmol's Mac), needs input").is_some(), "the delegate says it waits");
+    assert!(p.harness.query_by_label("More actions").is_some());
     assert!(p.harness.get_by_label("Send answer").accesskit_node().is_disabled());
 
     let answer = p.harness.get_by(|n| n.placeholder().is_some_and(|h| h.starts_with("Answer Hermes")));
@@ -309,27 +310,30 @@ fn review_needs_a_note_to_request_changes() {
 
 #[test]
 fn hand_off_is_the_assignees_and_not_for_finished_work() {
-    // Mine, not delegated, one live agent besides a waiting one: a picker.
+    fn more(p: &mut Page<'_>) {
+        p.harness.get_by_label("More actions").click();
+        p.steps(3);
+    }
     let mut f = base();
     f.push(("task:one", task(Value::Null, Value::Null)));
     f.push(("task:notes", json!([])));
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
-    assert!(p.harness.query_by_label("Hand off to\u{2026}").is_some());
+    let mut p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
+    more(&mut p);
+    assert!(p.harness.query_by_label("Hand off to").is_some(), "two agents: a submenu");
     drop(p);
 
-    // One agent: a button that names it.
     let mut f = base();
     f.retain(|(k, _)| *k != "agents:mine");
     f.push(("agents:mine", json!([agents()[0].clone()])));
     f.push(("task:one", task(Value::Null, Value::Null)));
     f.push(("task:notes", json!([])));
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
+    let mut p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
+    more(&mut p);
     assert!(!p.harness.get_by_label("Hand off to Hermes (Anmol's Mac)").accesskit_node().is_disabled());
     drop(p);
 
-    // Finished: still there, disabled.
     let mut done = task(Value::Null, Value::Null);
     done["status"] = json!("shipped");
     done["doneAt"] = json!(ago(5));
@@ -337,28 +341,29 @@ fn hand_off_is_the_assignees_and_not_for_finished_work() {
     f2.retain(|(k, _)| *k != "task:one");
     f2.push(("task:one", done));
     let app = RefCell::new(None);
-    let p = page(&app, &f2, Tab::Home, Some(TASK), 1440.0, false);
-    assert!(p.harness.get_by_label("Hand off to Hermes (Anmol's Mac)").accesskit_node().is_disabled());
+    let mut p = page(&app, &f2, Tab::Home, Some(TASK), 1440.0, false);
+    more(&mut p);
+    assert!(p.harness.get_by_label("Hand off").accesskit_node().is_disabled(), "finished: there, greyed");
     drop(p);
 
-    // Someone else's task: nothing.
     let mut theirs = task(Value::Null, Value::Null);
     theirs["assigneePersonId"] = json!("someone-else");
     f.retain(|(k, _)| *k != "task:one");
     f.push(("task:one", theirs));
     let app = RefCell::new(None);
-    let p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
+    let mut p = page(&app, &f, Tab::Home, Some(TASK), 1440.0, false);
+    more(&mut p);
     assert!(p.harness.query_by_label_contains("Hand off").is_none());
 }
 
 #[test]
-fn home_lists_agent_questions_and_reviews_first() {
+fn team_leaves_agent_questions_and_reviews_to_the_inbox() {
     let app = RefCell::new(None);
     let fixtures = home_fixtures();
     let p = page(&app, &fixtures, Tab::Home, None, 1440.0, false);
-    assert!(p.harness.query_by_label("Question").is_some());
-    assert!(p.harness.query_by_label("Review").is_some());
-    assert!(p.harness.query_by_label_contains("Hermes asks: Should leads").is_some());
+    assert!(p.harness.query_by_label_contains("Hermes asks").is_none());
+    assert!(p.harness.query_by_label("Review").is_none());
+    assert!(p.harness.query_all_by_label("Team").next().is_some());
 }
 
 // -------------------------------------------------------------------- renders
@@ -488,3 +493,4 @@ fn live_renders() {
         eprintln!("wrote {path}");
     }
 }
+

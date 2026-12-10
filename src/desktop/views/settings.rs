@@ -1,7 +1,4 @@
-//! Settings: things scoped to you, not to a project. Its own window, with its
-//! own sidebar — opened from the account menu, ⌘,, or "Manage workspaces…".
-//! `ui` also draws the same content into any `Ui`, so `Tab::Settings` (and a
-//! render harness that cannot open a second window) still work.
+//! Settings: things scoped to you, not to a project.
 //!
 //! Account: who you are to the server, and where you're signed in.
 //! Appearance: how Loop looks on this Mac.
@@ -24,7 +21,7 @@ use crate::desktop::design::{
     avatar, cards as c, colour, motion, radius, shell, size, space, text, theme, viz, widgets as w,
 };
 use crate::desktop::net::Net;
-use crate::desktop::App;
+use crate::desktop::{App, Tab};
 
 pub(super) const FOLDERS_KEY: &str = "settings:folders";
 const ACTION_KEY: &str = "settings:folders:action";
@@ -32,38 +29,24 @@ const ACTION_KEY: &str = "settings:folders:action";
 const MEMBERS_KEY: &str = "settings:members";
 const MEMBERS_ACTION_KEY: &str = "settings:members:action";
 
-/// The window's own left sidebar — narrower than the app's, since it lists
-/// five destinations rather than a whole workspace.
 const SIDEBAR_W: f32 = 208.0;
-/// Room for the traffic lights, same idea as `shell::sidebar`'s.
-const TRAFFIC_LIGHTS: f32 = 28.0;
 /// A row is a target you scan, not data you pack tight — taller than a list
 /// row.
 const ROW_MIN_H: f32 = 46.0;
 /// Bigger than a list avatar: this is the page about you.
 const ACCOUNT_AVATAR: f32 = 48.0;
 
-/// Which section of the window is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
-    Account,
     Appearance,
+    Autopilot,
     Folders,
     Members,
-    Workspaces,
-    Updates,
+    Account,
 }
 
 pub struct State {
     section: Section,
-    /// The window is open on its own viewport. `false` on every workspace
-    /// switch, so the next open starts on `Account`... no — it keeps
-    /// whatever section it was on, which is what a settings window should do.
-    window_open: bool,
-    /// Set whenever `open_section`/`open_invite` runs, so `window` can bring
-    /// an already-open window forward instead of leaving a second click
-    /// looking like it did nothing.
-    focus_pending: bool,
     adding: bool,
     name: String,
     path: String,
@@ -83,9 +66,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            section: Section::Account,
-            window_open: false,
-            focus_pending: false,
+            section: Section::Appearance,
             adding: false,
             name: String::new(),
             path: String::new(),
@@ -133,20 +114,17 @@ struct Members {
     revoking: Option<String>,
 }
 
-/// Select a section and open the window — the account menu's "Settings…",
-/// ⌘, and "Manage workspaces…".
-pub fn open_section(s: &mut State, section: Section) {
-    s.section = section;
-    s.window_open = true;
-    s.focus_pending = true;
+pub fn open_section(app: &mut App, section: Section) {
+    app.settings.section = section;
+    app.tab = Tab::Settings;
+    app.task = None;
 }
 
 /// Open Settings on Members with the invite form ready — the account menu's
 /// "Invite people". Harmless for a non-admin: the tab never shows for them.
-pub fn open_invite(s: &mut State) {
-    s.section = Section::Members;
-    s.window_open = true;
-    s.focus_pending = true;
+pub fn open_invite(app: &mut App) {
+    open_section(app, Section::Members);
+    let s = &mut app.settings;
     if s.members.result.is_none() && !s.members.adding {
         start_member_add(s);
     }
@@ -178,69 +156,15 @@ pub(super) fn default_name(folders: &[Value]) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-// -------------------------------------------------------------------- window
-
-/// Shown once a frame, from the chrome, while the window is open. A separate
-/// macOS window with its own traffic lights and its own sidebar — cmux's
-/// shape for the same idea.
-pub fn window(app: &mut App, ctx: &egui::Context) {
-    if !app.settings.window_open {
-        return;
-    }
-    let id = egui::ViewportId::from_hash_of("loop-settings");
-    let focus = std::mem::take(&mut app.settings.focus_pending);
-
-    ctx.show_viewport_immediate(
-        id,
-        egui::ViewportBuilder::default()
-            .with_title("Settings")
-            .with_inner_size([860.0, 620.0])
-            .with_min_inner_size([700.0, 480.0])
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false),
-        |vui, class| {
-            let vctx = vui.ctx().clone();
-            crate::desktop::menu::deliver(&vctx);
-            if focus {
-                vctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-            }
-            let close = vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
-            if close {
-                app.settings.window_open = false;
-                return;
-            }
-
-            if class == egui::ViewportClass::EmbeddedWindow {
-                // A renderer or test harness that cannot open a second
-                // window: the same content, in a plain egui window instead.
-                egui::Window::new("Settings")
-                    .default_size([860.0, 620.0])
-                    .resizable(true)
-                    .collapsible(false)
-                    .show(&vctx, |ui| self::ui(app, ui));
-            } else {
-                self::ui(app, vui);
-            }
-        },
-    );
-}
-
 // ----------------------------------------------------------------------- ui
 
-/// The sidebar and the pane, drawn into whatever `Ui` is handed in — the
-/// settings window's own viewport, or (for a harness that cannot open one)
-/// `Tab::Settings`'s spot in the main window.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let can_write = app.can_write();
-    let scopes = app.scopes.clone();
-
     let is_admin;
     let me_name;
     let me_email;
     let me_role;
     let me_department;
-    let base_url;
     {
         let net = app.net.as_mut().expect("signed in");
         want_folders(net);
@@ -257,33 +181,34 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         me_name = Some(field("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| me_email.clone());
         me_role = field("role");
         me_department = field("department");
-        base_url = net.base_url.clone();
     }
 
-    // Members only shows for an admin; a stale selection (a role that
-    // changed under someone, or a window reopened after a workspace switch)
-    // falls back to Account rather than a blank pane.
     let section = if app.settings.section == Section::Members && !is_admin {
         Section::Account
     } else {
         app.settings.section
     };
 
-    if let Some(picked) = sidebar(ui, section, is_admin) {
-        app.settings.section = picked;
-    }
-
-    let me = app.net.as_ref().and_then(|n| n.data("__me")).and_then(|m| m.get("email")).and_then(Value::as_str).unwrap_or("").to_owned();
-    pane(ui, section, |ui| match section {
-        Section::Updates => super::updates::section(ui, &me),
+    let mut picked = None;
+    shell::split_at(ui, Some(SIDEBAR_W), |ui| picked = sidebar(ui, section, is_admin), |ui| pane(ui, section, |ui| match section {
         Section::Account => {
-            if account_section(ui, &me_name, &me_email, &me_role, &me_department, &scopes, &base_url) {
+            let (sign_out, target, add) =
+                account_section(ui, &mut app.settings, &me_name, &me_email, &me_role, &me_department);
+            if sign_out {
                 app.sign_out();
                 crate::desktop::views::chrome::forget_workspaces(ui.ctx());
-                app.settings.window_open = false;
+                app.tab = Tab::Inbox;
+            } else if let Some(target) = target {
+                app.switch_workspace(&target, ui.ctx());
+            } else if add {
+                app.add_workspace();
             }
         }
         Section::Appearance => appearance_section(ui),
+        Section::Autopilot => {
+            let net = app.net.as_mut().expect("signed in");
+            super::autopilot::section(ui, net, is_admin);
+        }
         Section::Folders => {
             let net = app.net.as_mut().expect("signed in");
             folders_section(ui, net, &mut app.settings, can_write);
@@ -292,113 +217,75 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
             let net = app.net.as_mut().expect("signed in");
             members_section(ui, net, &mut app.settings);
         }
-        Section::Workspaces => {
-            let email = app
-                .net
-                .as_ref()
-                .and_then(|n| n.data("__me"))
-                .and_then(|m| m.get("email"))
-                .and_then(Value::as_str)
-                .unwrap_or("you@airtribe.live")
-                .to_owned();
-            if let Some(target) = workspaces_section(ui, &mut app.settings, &email) {
-                app.switch_workspace(&target, ui.ctx());
-            }
-        }
-    });
+    }));
+    if let Some(picked) = picked {
+        app.settings.section = picked;
+    }
 }
 
 fn nav_sections(is_admin: bool) -> Vec<(&'static str, &'static str, Section)> {
     let mut v = vec![
-        (icon::USER_CIRCLE, "Account", Section::Account),
         (icon::CIRCLE_HALF, "Appearance", Section::Appearance),
+        (icon::LIGHTNING, "Autopilot", Section::Autopilot),
         (icon::FOLDER_SIMPLE, "Folders", Section::Folders),
     ];
     if is_admin {
         v.push((icon::USERS, "Members", Section::Members));
     }
-    v.push((icon::STACK, "Workspaces", Section::Workspaces));
-    v.push((icon::ARROW_CIRCLE_UP, "Updates", Section::Updates));
+    v.push((icon::USER_CIRCLE, "Account", Section::Account));
     v
 }
 
-/// The window's own sidebar: icon+label rows, a rounded pill on the selected
-/// one — `shell::nav_row`, the same component the app's own sidebar uses.
 fn sidebar(ui: &mut egui::Ui, section: Section, is_admin: bool) -> Option<Section> {
+    shell::page_title(ui, "Settings", "", |_| {});
     let mut picked = None;
-    let panel = egui::Panel::left("settings-sidebar")
-        .exact_size(SIDEBAR_W)
-        .resizable(false)
-        .frame(
-            egui::Frame::new()
-                .fill(colour::CHROME())
-                .inner_margin(egui::Margin::symmetric(space::MD as i8, space::MD as i8)),
-        )
-        .show(ui, |ui| {
-            ui.add_space(TRAFFIC_LIGHTS);
-            for (glyph, label, s) in nav_sections(is_admin) {
-                let mut item = shell::NavItem::new(glyph, label, section == s);
-                if s == Section::Updates && super::updates::available().is_some() {
-                    item = item.badge(1);
-                }
-                if shell::nav_row(ui, &item).clicked() {
-                    picked = Some(s);
-                }
-            }
-        });
-    let r = panel.response.rect;
-    ui.painter().vline(r.right(), r.y_range(), egui::Stroke::new(1.0, colour::LINE_SOFT()));
+    for (glyph, label, s) in nav_sections(is_admin) {
+        let mut item = shell::NavItem::new(glyph, label, section == s);
+        if s == Section::Account && super::updates::available().is_some() {
+            item = item.badge(1);
+        }
+        if shell::nav_row(ui, &item).clicked() {
+            picked = Some(s);
+        }
+    }
     picked
 }
 
 fn section_title(s: Section) -> &'static str {
     match s {
         Section::Account => "Account",
+        Section::Autopilot => "Autopilot",
         Section::Appearance => "Appearance",
         Section::Folders => "Folders",
         Section::Members => "Members",
-        Section::Workspaces => "Workspaces",
-        Section::Updates => "Updates",
     }
 }
 
 fn section_subtitle(s: Section) -> &'static str {
     match s {
-        Section::Account => "Your identity, and where you're signed in.",
+        Section::Account => "Who you are, where you’re signed in, and which Loop this is.",
+        Section::Autopilot => "What Loop does on its own, so only real decisions reach you.",
         Section::Appearance => "How Loop looks on this Mac.",
         Section::Folders => "Where your agent works when a task has no project.",
         Section::Members => "Who's on the team, and their access.",
-        Section::Workspaces => "Every server you've signed in to.",
-        Section::Updates => "Keep Loop and this Mac's setup current.",
     }
 }
 
 /// The right pane: a title, a subtitle, then whatever the section draws.
 /// Crossfades between sections rather than cutting, unless motion is off.
 fn pane(ui: &mut egui::Ui, section: Section, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CentralPanel::default()
-        .frame(
-            egui::Frame::new()
-                .fill(colour::CANVAS())
-                .inner_margin(egui::Margin::symmetric(space::XXL as i8, space::XL as i8)),
-        )
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("settings:pane").show(ui, |ui| {
-                let alpha = pane_fade(ui, section);
-                ui.multiply_opacity(alpha);
-                ui.label(
-                    RichText::new(section_title(section))
-                        .size(text::TITLE)
-                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                        .color(colour::TEXT()),
-                );
-                ui.add_space(space::XXS);
-                ui.label(RichText::new(section_subtitle(section)).size(text::SMALL).color(colour::TEXT_MUTED()));
-                ui.add_space(space::LG);
-                body(ui);
-                ui.add_space(space::XL);
-            });
-        });
+    let alpha = pane_fade(ui, section);
+    ui.multiply_opacity(alpha);
+    ui.label(
+        RichText::new(section_title(section))
+            .size(text::TITLE)
+            .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+            .color(colour::TEXT()),
+    );
+    ui.add_space(space::XXS);
+    ui.label(RichText::new(section_subtitle(section)).size(text::SMALL).color(colour::TEXT_MUTED()));
+    ui.add_space(space::LG);
+    body(ui);
 }
 
 /// 0→1 since the pane last changed section — a crossfade rather than a cut,
@@ -452,9 +339,9 @@ fn group_header(ui: &mut egui::Ui, caption: &str, trailing: impl FnOnce(&mut egu
 fn group_body(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(colour::SURFACE())
-        .stroke(egui::Stroke::new(1.0, colour::LINE()))
+        .stroke(egui::Stroke::new(1.0, colour::LINE_SOFT()))
         .corner_radius(radius::LG)
-        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::XS as i8))
+        .inner_margin(egui::Margin::symmetric(space::LG as i8, space::SM as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
@@ -528,88 +415,39 @@ fn row_divider(ui: &mut egui::Ui) {
 
 fn account_section(
     ui: &mut egui::Ui,
+    s: &mut State,
     name: &str,
     email: &str,
     role: &str,
     department: &str,
-    scopes: &[String],
-    base_url: &str,
-) -> bool {
-    c::surface(ui, false, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::LG;
-            avatar::small(ui, email, ACCOUNT_AVATAR);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = space::XXS;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(name)
-                            .size(text::TITLE)
-                            .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
-                            .color(colour::TEXT()),
-                    );
-                    if !role.is_empty() {
-                        c::chip(ui, &sentence(role), c::Tone::Neutral, false);
-                    }
-                });
-                ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
-            });
-        });
-    });
-    ui.add_space(space::XL);
-
-    group(ui, "Details", |ui| {
-        row(ui, "Department", "", false, |ui| {
-            if department.is_empty() {
-                w::muted(ui, "None");
-            } else {
-                c::chip(ui, &sentence(department), c::discipline_tone(department), true);
-            }
-        });
-        row(ui, "Server", "", true, |ui| {
-            ui.label(RichText::new(base_url).monospace().size(text::SMALL).color(colour::TEXT_2()));
-        });
-        row(ui, "Access", "", true, |ui| {
+) -> (bool, Option<creds::Workspace>, bool) {
+    let about = [role, department].iter().filter(|v| !v.is_empty()).map(|v| c::sentence(v)).collect::<Vec<_>>().join(" \u{00B7} ");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = space::LG;
+        avatar::small(ui, email, ACCOUNT_AVATAR);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = space::XXS;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                if scopes.is_empty() {
-                    w::muted(ui, "None");
-                }
-                for scope in scopes {
-                    c::chip(ui, &sentence(scope), c::Tone::Quiet, false);
+                ui.label(
+                    RichText::new(name)
+                        .size(text::TITLE)
+                        .family(egui::FontFamily::Name(theme::SEMIBOLD.into()))
+                        .color(colour::TEXT()),
+                );
+                if !about.is_empty() {
+                    ui.label(RichText::new(&about).size(text::SMALL).color(colour::TEXT_MUTED()))
+                        .on_hover_text("Your name, role and department are managed by an admin.");
                 }
             });
+            ui.label(RichText::new(email).size(text::BODY).color(colour::TEXT_MUTED()));
         });
     });
-    ui.label(
-        RichText::new("Your name, role and department are managed by an admin.")
-            .size(text::SMALL)
-            .color(colour::TEXT_FAINT()),
-    );
     ui.add_space(space::XL);
 
-    let mut sign_out = false;
-    // Not in a private workspace: it lives on this Mac, and its account has no
-    // password to sign back in with.
-    if !creds::active().is_some_and(|w| w.private) {
-        group(ui, "", |ui| {
-            row(ui, "Sign out of this workspace", "Other workspaces stay signed in.", false, |ui| {
-                if w::danger(ui, "Sign out", true).clicked() {
-                    sign_out = true;
-                }
-            });
-        });
-    }
-    sign_out
+    let (target, add, sign_out) = workspaces_section(ui, s, email);
+    super::updates::section(ui, email);
+    (sign_out, target, add)
 }
-
-fn sentence(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map(|f| f.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-// --------------------------------------------------------------- appearance
 
 fn appearance_section(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -617,7 +455,7 @@ fn appearance_section(ui: &mut egui::Ui) {
     let before = a;
 
     group(ui, "Theme", |ui| {
-        ui.add_space(space::XS);
+        ui.add_space(space::MD);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(space::MD, space::MD);
             for mode in theme::Mode::ALL {
@@ -633,11 +471,6 @@ fn appearance_section(ui: &mut egui::Ui) {
             }
         });
     });
-    ui.label(
-        RichText::new("Saved on this Mac. System follows macOS as it switches between light and dark.")
-            .size(text::SMALL)
-            .color(colour::TEXT_FAINT()),
-    );
 
     if a != before {
         theme::set_appearance(&ctx, a);
@@ -780,8 +613,8 @@ fn folders_section(ui: &mut egui::Ui, net: &mut Net, s: &mut State, can_write: b
         return;
     }
 
-    group_header(ui, "Folders", |ui| {
-        if can_write && !s.adding && w::ghost(ui, "+ Add folder").clicked() {
+    group_header(ui, &counted(rows.len(), "folder"), |ui| {
+        if can_write && !s.adding && w::icon_button(ui, icon::PLUS, "Add folder", w::Emphasis::Secondary, true).clicked() {
             s.adding = true;
             s.name.clear();
             s.path.clear();
@@ -954,7 +787,7 @@ fn settle(net: &mut Net, s: &mut State) {
         match net.peek(ACTION_KEY).cloned() {
             Some(Ok(_)) => {
                 net.invalidate(ACTION_KEY);
-                net.invalidate(FOLDERS_KEY);
+                net.refresh(FOLDERS_KEY);
                 s.adding = false;
             }
             Some(Err(e)) => {
@@ -971,17 +804,7 @@ fn settle(net: &mut Net, s: &mut State) {
 /// which is a label's wording and private to `tag_picker`; this is a folder's.
 fn confirm_remove(ctx: &egui::Context, id: egui::Id, title: &str, body: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = w::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 RichText::new(title)
                     .size(text::CARD)
@@ -1048,7 +871,7 @@ fn members_section(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
         return;
     }
 
-    group_header(ui, "Members", |ui| {
+    group_header(ui, &counted(rows.len(), "member"), |ui| {
         if !s.members.adding && w::primary(ui, "Invite someone", true).clicked() {
             start_member_add(s);
         }
@@ -1120,7 +943,7 @@ fn member_add_form(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
                 w::caption(ui, "Department");
                 ui.add_space(space::XXS);
                 let options: Vec<(String, String)> =
-                    MEMBER_DEPARTMENTS.iter().map(|d| (d.to_string(), sentence(d))).collect();
+                    MEMBER_DEPARTMENTS.iter().map(|d| (d.to_string(), c::sentence(d))).collect();
                 viz::select(ui, "Department", &options, &mut s.members.department);
             });
             ui.add_space(space::MD);
@@ -1128,7 +951,7 @@ fn member_add_form(ui: &mut egui::Ui, net: &mut Net, s: &mut State) {
                 w::caption(ui, "Role");
                 ui.add_space(space::XXS);
                 let options: Vec<(String, String)> =
-                    MEMBER_ROLES.iter().map(|r| (r.to_string(), sentence(r))).collect();
+                    MEMBER_ROLES.iter().map(|r| (r.to_string(), c::sentence(r))).collect();
                 viz::select(ui, "Role", &options, &mut s.members.role);
             });
         });
@@ -1198,9 +1021,9 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let dept_options: Vec<(String, String)> = MEMBER_DEPARTMENTS
                 .iter()
                 .filter(|d| **d != department)
-                .map(|d| (d.to_string(), sentence(d)))
+                .map(|d| (d.to_string(), c::sentence(d)))
                 .collect();
-            viz::value_select(ui, &sentence(department), &dept_options, &mut dept_slot);
+            viz::value_select(ui, &c::sentence(department), &dept_options, &mut dept_slot);
             if let Some(next) = dept_slot {
                 s.members.busy = true;
                 s.members.action = Some(MemberAction::Patch);
@@ -1213,9 +1036,9 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let role_options: Vec<(String, String)> = MEMBER_ROLES
                 .iter()
                 .filter(|r| **r != role)
-                .map(|r| (r.to_string(), sentence(r)))
+                .map(|r| (r.to_string(), c::sentence(r)))
                 .collect();
-            viz::value_select(ui, &sentence(role), &role_options, &mut role_slot);
+            viz::value_select(ui, &c::sentence(role), &role_options, &mut role_slot);
             if let Some(next) = role_slot {
                 s.members.busy = true;
                 s.members.action = Some(MemberAction::Patch);
@@ -1341,17 +1164,7 @@ fn install_command(base_url: &str) -> String {
 /// on the team, not a row they can re-add in a click.
 fn confirm_revoke(ctx: &egui::Context, id: egui::Id, name: &str) -> Option<bool> {
     let mut answer = None;
-    let modal = egui::Modal::new(id.with("modal"))
-        .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
-        .frame(
-            egui::Frame::new()
-                .fill(colour::SURFACE())
-                .stroke(egui::Stroke::new(1.0, colour::LINE_STRONG()))
-                .corner_radius(radius::LG)
-                .inner_margin(egui::Margin::same(space::XL as i8)),
-        )
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+    let modal = w::popover(ctx, id.with("modal"), 380.0, |ui| {
             ui.label(
                 RichText::new(format!("Remove {name}\u{2019}s access?"))
                     .size(text::CARD)
@@ -1393,8 +1206,8 @@ fn settle_members(ctx: &egui::Context, net: &mut Net, s: &mut State) {
     match net.peek(MEMBERS_ACTION_KEY).cloned() {
         Some(Ok(data)) => {
             net.invalidate(MEMBERS_ACTION_KEY);
-            net.invalidate(MEMBERS_KEY);
-            net.invalidate(PEOPLE_KEY);
+            net.refresh(MEMBERS_KEY);
+            net.refresh(PEOPLE_KEY);
             match action {
                 Some(MemberAction::Add) => {
                     let person = data.get("person");
@@ -1460,27 +1273,45 @@ fn same_server(a: &str, b: &str) -> bool {
     a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
 }
 
-fn workspaces_section(ui: &mut egui::Ui, s: &mut State, email: &str) -> Option<creds::Workspace> {
+fn workspaces_section(ui: &mut egui::Ui, s: &mut State, email: &str) -> (Option<creds::Workspace>, bool, bool) {
     let ctx = ui.ctx().clone();
     let list = creds::workspaces();
     let active_server = creds::base_url();
     let mut switch_to = None;
+    let mut add = false;
+    let mut sign_out = false;
+    let can_sign_out = !creds::active().is_some_and(|w| w.private);
 
-    if list.is_empty() {
-        w::empty(ui, "No workspaces yet.", "Sign in to a server to see it here.");
-    } else {
-        group(ui, "Workspaces", |ui| {
-            for (i, w) in list.iter().enumerate() {
-                if i > 0 {
-                    row_divider(ui);
-                }
-                workspace_row(ui, &ctx, w, &active_server, s, &mut switch_to);
+    group_header(ui, "Workspaces", |ui| {
+        add = w::icon_button(ui, icon::PLUS, "Add workspace", w::Emphasis::Secondary, true).clicked();
+    });
+    group_body(ui, |ui| {
+        if list.is_empty() {
+            w::empty(ui, "No workspaces yet.", "Sign in to a server to see it here.");
+        }
+        for (i, w) in list.iter().enumerate() {
+            if i > 0 {
+                row_divider(ui);
             }
-        });
-    }
+            workspace_row(ui, &ctx, w, &active_server, s, &mut switch_to);
+        }
+        if can_sign_out {
+            row(ui, "Sign out of this workspace", "Other workspaces stay signed in.", !list.is_empty(), |ui| {
+                sign_out = w::danger(ui, "Sign out", true).clicked();
+            });
+        }
+    });
 
     private_workspace_group(ui, &list, email);
-    switch_to
+    (switch_to, add, sign_out)
+}
+
+fn counted(n: usize, noun: &str) -> String {
+    match n {
+        0 => String::new(),
+        1 => format!("1 {noun}"),
+        _ => format!("{n} {noun}s"),
+    }
 }
 
 fn workspace_row(
@@ -1647,17 +1478,18 @@ fn private_workspace_group(ui: &mut egui::Ui, list: &[creds::Workspace], email: 
                     w::toast(ui.ctx(), "Copied \u{2014} paste it into Claude Code.", false);
                 }
             });
-            ui.add_space(space::XS);
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(&command).monospace().size(text::SMALL).color(colour::TEXT_2()))
-                        .truncate(),
-                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if w::ghost(ui, "Copy command").clicked() {
                         ui.ctx().copy_text(command.clone());
                         w::toast(ui.ctx(), "Copied.", false);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&command).monospace().size(text::SMALL).color(colour::TEXT_2()))
+                                .truncate(),
+                        );
+                    });
                 });
             });
             ui.add_space(space::SM);

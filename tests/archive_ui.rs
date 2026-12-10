@@ -252,7 +252,7 @@ fn renders() {
         let f = fixtures(true);
         let app = RefCell::new(None);
         let mut p = page(&app, &f, Some(PROJECT), None, width, true);
-        p.harness.get_by_label("Archived").click();
+        p.harness.get_by_label("Archived 1").click();
         p.steps(3);
         save(&mut p, "project-archived", label);
         drop(p);
@@ -283,4 +283,22 @@ fn renders() {
             p.steps(2);
         }
     }
+}
+
+#[test]
+fn the_task_page_asks_to_archive_in_its_header() {
+    let app = RefCell::new(None);
+    let f = fixtures(false);
+    let mut p = page(&app, &f, None, Some(TASK), 1440.0, false);
+    let dialog = "Archive \u{201c}Payment sheet card form\u{201d}?";
+    open_menu_and_pick(&mut p, "Archive\u{2026}");
+    assert!(p.harness.query_by_label("Keep").is_some(), "the header turns into the confirm");
+    assert!(p.harness.query_by_label(dialog).is_none(), "and nothing floats over the page");
+    p.harness.key_press(egui::Key::Escape);
+    p.steps(2);
+    assert!(p.harness.query_by_label("Keep").is_none(), "Escape keeps it");
+    open_menu_and_pick(&mut p, "Archive\u{2026}");
+    p.harness.key_press(egui::Key::Enter);
+    p.steps(2);
+    assert!(p.harness.query_by_label("Keep").is_none() && p.harness.query_by_label(dialog).is_none());
 }

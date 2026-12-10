@@ -20,6 +20,8 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::user::home::routes())
         .merge(routes::user::label::routes())
         .merge(routes::user::notification::routes())
+        .merge(routes::user::inbox::routes())
+        .merge(routes::user::autopilot::routes())
         .merge(routes::user::repo::routes())
         .merge(routes::user::folder::routes())
         .merge(routes::user::note::routes())
