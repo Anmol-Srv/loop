@@ -98,7 +98,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let modal = egui::Modal::new(egui::Id::new("palette"))
         .area(
             egui::Modal::default_area(egui::Id::new("palette"))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top)),
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top))
+                .fade_in(false),
         )
         .backdrop_color(colour::CANVAS().gamma_multiply(0.7))
         .frame(

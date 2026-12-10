@@ -1328,9 +1328,7 @@ fn rail(
             .map(|s| ((*s).to_owned(), status_label(s).to_owned()))
             .collect();
         let mut slot: Option<String> = None;
-        ui.spacing_mut().item_spacing.x = space::XS;
-        c::status_dot(ui, status);
-        viz::value_select(ui, status_label(status), &options, &mut slot);
+        viz::dot_value_select(ui, c::status_colour(status), status_label(status), &options, &mut slot);
         if let Some(next) = slot.as_deref() {
             ask = r.moves.iter().copied().find(|s| *s == next).map(Ask::Move);
         }
@@ -2448,7 +2446,12 @@ fn doc_viewer(ctx: &egui::Context, net: &crate::desktop::net::Net) {
         ui.add_space(space::MD);
         match net.bytes(&super::triage::file_key(&id)) {
             Some(Ok(bytes)) => {
-                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.65).show(ui, |ui| {
+                let tallest = ctx.content_rect().height() * 0.65;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .min_scrolled_height(tallest)
+                    .max_height(tallest)
+                    .show(ui, |ui| {
                     super::mrkdwn::show(ui, &String::from_utf8_lossy(bytes), colour::TEXT());
                     shell::edge_scroll(ui);
                 });
@@ -2726,7 +2729,7 @@ fn activity(
         let (draft, hint) = if to_agent {
             (&mut local.session.instruction, format!("Tell {}\u{2026}  Cmd+Enter to send", tell.unwrap_or_default()))
         } else {
-            (&mut local.note, "Leave a note for the team\u{2026} Cmd+Enter to post".to_owned())
+            (&mut local.note, "Note to everyone on this task, @name to bring someone in\u{2026} Cmd+Enter to post".to_owned())
         };
         let box_ = w::field_multiline(ui, "", draft, 2, &hint);
         let empty = draft.trim().is_empty();

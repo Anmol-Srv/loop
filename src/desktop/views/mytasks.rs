@@ -423,12 +423,7 @@ fn finish(app: &mut App, mut open_task: Option<String>, picked: Option<(Value, P
 
 fn quick_label(q: Quick) -> &'static str {
     match q {
-        Quick::InProgress => "In progress",
-        Quick::Blocked => "Blocked",
-        Quick::NotStarted => "Not started",
-        Quick::ToShip => "Ready to ship",
         Quick::DoneWeek => "Done this week",
-        Quick::WithAgents => "With agents",
     }
 }
 
@@ -822,11 +817,13 @@ fn list(
     // The column labels ride on the first open group only; every group below
     // lines up under them.
     let mut header = true;
+    let mut after_open = false;
     for (gi, g) in groups.iter().enumerate() {
         let open = !folded.contains(&g.key);
         if gi > 0 {
-            ui.add_space(space::MD);
+            ui.add_space(if after_open { space::MD } else { space::XXS - ui.spacing().item_spacing.y });
         }
+        after_open = open;
         if group_header(ui, g, open).clicked() {
             if open {
                 folded.push(g.key.clone());
@@ -891,7 +888,7 @@ fn list(
 /// A group's heading in the list: a caret that folds it, its dot, its name
 /// and how many. The whole row is the target.
 fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL + space::SM), egui::Sense::click());
     response.widget_info(|| {
         let state = if open { "expanded" } else { "collapsed" };
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{}, {}, {state}", g.label, g.count))
@@ -899,16 +896,17 @@ fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response
     let response = motion::operable(ui, response, radius::SM as f32);
     let hot = response.hovered() || response.has_focus();
     let fill = motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
+    let turn = motion::to(ui, response.id.with("turn"), open, motion::FAST);
     let p = ui.painter();
     if fill != colour::TRANSPARENT() {
         p.rect_filled(rect, radius::SM as f32, fill);
     }
-    let mut x = rect.left() + space::XS;
-    p.text(
+    let mut x = rect.left() + space::SM;
+    crate::desktop::design::glyph::caret(
+        p,
         egui::pos2(x + space::SM, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        if open { icon::CARET_DOWN } else { icon::CARET_RIGHT },
-        egui::FontId::proportional(text::SMALL),
+        text::SMALL,
+        turn,
         if hot { colour::TEXT_2() } else { colour::TEXT_FAINT() },
     );
     x += space::LG + space::XS;

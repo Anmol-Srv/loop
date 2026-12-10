@@ -174,9 +174,11 @@ async fn ask(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     caller: Caller,
-    Json(b): Json<BodyOnly>,
+    Json(b): Json<AskBody>,
 ) -> AppResult<ApiResponse<TaskRow>> {
-    Ok(ApiResponse::ok(agent::ask(&state, caller.agent()?, id, &b.body).await?))
+    Ok(ApiResponse::ok(
+        agent::ask(&state, caller.agent()?, id, &b.body, b.recommendation.as_deref()).await?,
+    ))
 }
 
 async fn note(
@@ -237,6 +239,15 @@ async fn attach(
 pub struct PlanBody {
     pub summary: String,
     pub plan: String,
+    #[serde(default)]
+    pub risky: bool,
+}
+
+#[derive(Deserialize)]
+pub struct AskBody {
+    pub body: String,
+    #[serde(default)]
+    pub recommendation: Option<String>,
 }
 
 async fn plan(
@@ -246,7 +257,7 @@ async fn plan(
     Json(b): Json<PlanBody>,
 ) -> AppResult<ApiResponse<TaskRow>> {
     Ok(ApiResponse::ok(
-        agent::plan(&state, caller.agent()?, id, &b.summary, &b.plan).await?,
+        agent::plan(&state, caller.agent()?, id, &b.summary, &b.plan, b.risky).await?,
     ))
 }
 

@@ -986,11 +986,22 @@ fn awaiting_owner(agent_state: Option<&str>) -> AppResult<()> {
     )))
 }
 
-pub async fn ask(state: &AppState, agent: Uuid, task_id: Uuid, body: &str) -> AppResult<TaskRow> {
+pub async fn ask(
+    state: &AppState,
+    agent: Uuid,
+    task_id: Uuid,
+    body: &str,
+    recommendation: Option<&str>,
+) -> AppResult<TaskRow> {
     let mut d = delegated(state, agent, task_id).await?;
     awaiting_owner(d.agent_state.as_deref())?;
     note::insert(&mut d.tx, task_id, Author::Agent(agent), "question", body).await?;
     set_state(&mut d.tx, task_id, "needs_input", None).await?;
+    sqlx::query("UPDATE task SET default_answer = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(recommendation.map(str::trim).filter(|r| !r.is_empty()))
+        .execute(&mut *d.tx)
+        .await?;
     d.tx.commit().await?;
     task::get(state, task_id, None).await
 }
@@ -1111,20 +1122,48 @@ pub struct Plan {
     /// What to change, when the owner sent it back.
     pub changes_note: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub auto_approved: bool,
 }
 
-const PLAN_COLUMNS: &str = "id, summary, plan, decision, decided_at, changes_note, created_at";
+const PLAN_COLUMNS: &str = "id, summary, plan, decision, decided_at, changes_note, created_at, auto_approved";
 
 /// Send a plan for the owner to approve before building. Every call is a new
 /// revision — the newest is current, the rest are its history — and clears
 /// any earlier approval, so an approved plan never outlives the revision it
 /// was given for.
+async fn approve_plan(
+    tx: &mut PgTransaction<'_>,
+    task_id: Uuid,
+    agent_id: Uuid,
+    plan_id: Uuid,
+    auto: bool,
+) -> AppResult<()> {
+    sqlx::query("UPDATE task_plan SET decision = 'approved', decided_at = now(), auto_approved = $2 WHERE id = $1")
+        .bind(plan_id)
+        .bind(auto)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE task SET plan_approved_at = now() WHERE id = $1")
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
+    set_state(tx, task_id, "working", None).await?;
+    sqlx::query("SELECT agent_event_emit($1, $2, 'plan_approved', jsonb_build_object('auto', $3::boolean))")
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(auto)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 pub async fn plan(
     state: &AppState,
     agent: Uuid,
     task_id: Uuid,
     summary: &str,
     plan_text: &str,
+    risky: bool,
 ) -> AppResult<TaskRow> {
     let summary = summary.trim();
     let plan_text = plan_text.trim();
@@ -1139,18 +1178,24 @@ pub async fn plan(
         )));
     }
     let mut d = delegated(state, agent, task_id).await?;
-    sqlx::query("INSERT INTO task_plan (task_id, agent_id, summary, plan) VALUES ($1, $2, $3, $4)")
-        .bind(task_id)
-        .bind(agent)
-        .bind(summary)
-        .bind(plan_text)
-        .execute(&mut *d.tx)
-        .await?;
+    let plan_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO task_plan (task_id, agent_id, summary, plan, risky) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(task_id)
+    .bind(agent)
+    .bind(summary)
+    .bind(plan_text)
+    .bind(risky)
+    .fetch_one(&mut *d.tx)
+    .await?;
     sqlx::query("UPDATE task SET plan_approved_at = NULL WHERE id = $1")
         .bind(task_id)
         .execute(&mut *d.tx)
         .await?;
     set_state(&mut d.tx, task_id, "plan_review", None).await?;
+    if super::autopilot::approves_plan(&mut d.tx, task_id, d.needs_change, risky).await? {
+        approve_plan(&mut d.tx, task_id, agent, plan_id, true).await?;
+    }
     d.tx.commit().await?;
     task::get(state, task_id, None).await
 }
@@ -1213,20 +1258,7 @@ pub async fn review_plan(
     .ok_or_else(no_plan)?;
 
     if approve {
-        sqlx::query("UPDATE task_plan SET decision = 'approved', decided_at = now() WHERE id = $1")
-            .bind(plan_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE task SET plan_approved_at = now() WHERE id = $1")
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
-        set_state(&mut tx, task_id, "working", None).await?;
-        sqlx::query("SELECT agent_event_emit($1, $2, 'plan_approved', '{}'::jsonb)")
-            .bind(agent_id)
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
+        approve_plan(&mut tx, task_id, agent_id, plan_id, false).await?;
     } else {
         let note = note
             .map(str::trim)
@@ -1764,6 +1796,10 @@ pub async fn answer(state: &AppState, person: Uuid, task_id: Uuid, body: &str) -
         ));
     }
     set_state(&mut tx, task_id, "working", None).await?;
+    sqlx::query("UPDATE task SET default_answer = NULL WHERE id = $1")
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await?;
     let note = note::insert(
         &mut tx,
         task_id,
@@ -1774,6 +1810,36 @@ pub async fn answer(state: &AppState, person: Uuid, task_id: Uuid, body: &str) -
     .await?;
     tx.commit().await?;
     Ok(note)
+}
+
+pub async fn answer_by_default(state: &AppState, task_id: Uuid, waited: &str) -> AppResult<()> {
+    let mut tx = state.db.begin().await?;
+    let recommendation: Option<String> = sqlx::query_scalar(
+        "WITH old AS (SELECT default_answer FROM task
+                       WHERE id = $1 AND agent_state = 'needs_input' AND default_answer IS NOT NULL
+                       FOR UPDATE)
+         UPDATE task t SET default_answer = NULL, agent_state = 'working'
+           FROM old WHERE t.id = $1
+         RETURNING old.default_answer",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(recommendation) = recommendation else {
+        return Ok(());
+    };
+    note::insert(
+        &mut tx,
+        task_id,
+        Author::Person(None),
+        "answer",
+        &format!(
+            "No answer in {waited}, so go with your recommendation: {recommendation}. Say so in your submission."
+        ),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A private instruction to the agent holding the task. Only its owner and
@@ -2195,6 +2261,7 @@ pub async fn intake(state: &AppState, agent: Uuid, i: Intake) -> AppResult<TaskR
     )
     .await?;
     tx.commit().await?;
+    super::autopilot::after_filing(state, id, who.owner, i.confidence, i.project_id).await;
     task::get(state, id, Some(who.owner)).await
 }
 

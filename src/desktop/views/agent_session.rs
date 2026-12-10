@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, RichText};
+use egui_phosphor::regular as icon;
 use serde_json::Value;
 
 use super::agents::state_words;
@@ -144,7 +145,7 @@ pub(super) fn show(ui: &mut egui::Ui, net: &mut Net, s: &Session, st: &mut State
     if !(asks && s.private) {
         let (steps, current, complete) = stages(state, s, owner_first);
         let tone = if asks { colour::ASK() } else { colour::INFO() };
-        face::stepper(ui, &steps, current, complete, tone);
+        face::stepper(ui, &str_of(s.task, "id").unwrap_or_default(), &steps, current, complete, tone);
     }
     if !asks {
         ui.add_space(space::MD);
@@ -434,19 +435,12 @@ fn parse(at: &str) -> i64 {
 pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
     let agent = f.delegate.and_then(|d| str_of(d, "name")).unwrap_or("The agent");
     let short = short_name(agent);
-    let agent_seed = f.delegate.and_then(|d| str_of(d, "id")).unwrap_or(agent);
     let state = f.delegate.and_then(|d| str_of(d, "state")).unwrap_or("");
     let owner = f
         .delegate
         .and_then(|d| str_of(d, "ownerName"))
         .or_else(|| str_of(f.task, "assigneeName"))
         .unwrap_or("Someone");
-    let owner_seed = f
-        .delegate
-        .and_then(|d| str_of(d, "ownerEmail"))
-        .or_else(|| str_of(f.task, "assigneeEmail"))
-        .unwrap_or(owner)
-        .to_owned();
 
     let notes: Vec<&Value> = f
         .notes
@@ -478,126 +472,247 @@ pub(super) fn feed(ui: &mut egui::Ui, f: &Feed) {
     }
 
     ui.spacing_mut().item_spacing.y = 0.0;
+    let rail = ui.painter().add(egui::Shape::Noop);
+    let mut nodes: Vec<(egui::Rect, bool)> = Vec::new();
     let mut day = String::new();
     let mut drawn = false;
     let mut prev_minor = false;
     for (i, (_, item)) in items.iter().enumerate() {
-        match item {
-            Item::Handoff(at) => {
-                mark_day(ui, Some(at), &mut day, &mut drawn, &mut prev_minor);
-                ui.add_space(timeline_gap(drawn, prev_minor, true));
-                minor_line(ui, Node::Person(&owner_seed), owner, &format!("handed this to {short}"), Some(at));
-                prev_minor = true;
-            }
+        let row = match item {
+            Item::Handoff(at) => Row::line(Some(at), Kind::Handoff, owner, format!("handed this to {short}")),
             Item::Decision(p) => {
-                let at = str_of(p, "decidedAt");
-                mark_day(ui, at, &mut day, &mut drawn, &mut prev_minor);
-                ui.add_space(timeline_gap(drawn, prev_minor, true));
-                let (mark, rest) = match str_of(p, "decision") {
-                    Some("approved") => (Mark::Approved, "approved the plan".to_owned()),
+                let (kind, rest) = match str_of(p, "decision") {
+                    Some("approved") => (Kind::Approved, "approved the plan".to_owned()),
                     _ => (
-                        Mark::Changes,
+                        Kind::Changes,
                         match str_of(p, "changesNote") {
                             Some(note) => format!("asked for changes to the plan: {note}"),
                             None => "asked for changes to the plan".to_owned(),
                         },
                     ),
                 };
-                minor_line(ui, Node::Mark(mark), owner, &rest, at);
-                prev_minor = true;
+                let who = if p.get("autoApproved").and_then(Value::as_bool) == Some(true) { "Autopilot" } else { owner };
+                Row::line(str_of(p, "decidedAt"), kind, who, rest)
             }
             Item::Plan(p) => {
                 let at = str_of(p, "createdAt");
-                mark_day(ui, at, &mut day, &mut drawn, &mut prev_minor);
                 let pinned = f.plans.first().is_some_and(|c| std::ptr::eq(c, *p)) && str_of(p, "decision").is_none();
-                ui.add_space(timeline_gap(drawn, prev_minor, pinned));
                 if pinned {
-                    minor_line(ui, Node::Agent(agent_seed), short, "sent the plan above for review", at);
-                    prev_minor = true;
-                    drawn = true;
-                    continue;
+                    Row::line(at, Kind::Plan, short, "sent the plan above for review".to_owned())
+                } else {
+                    Row { at, kind: Kind::Plan, who: short, rest: "sent a plan".to_owned(), private: true, body: Body::Plan(p) }
                 }
-                let id = str_of(p, "id").unwrap_or_default();
-                entry(ui, Node::Agent(agent_seed), short, "sent a plan", at, true, |ui| {
-                    super::mrkdwn::show(ui, str_of(p, "summary").unwrap_or_default(), colour::TEXT());
-                    let open_id = egui::Id::new(("feed:plan", f.task_id, id));
-                    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-                    face::disclosure(ui, open_id.with("d"), "Full plan", None, &mut open);
-                    ui.data_mut(|d| d.insert_temp(open_id, open));
-                    if open {
-                        super::mrkdwn::show(ui, str_of(p, "plan").unwrap_or_default(), colour::TEXT_2());
-                    }
-                });
-                prev_minor = false;
             }
             Item::Note(n) => {
                 let kind = str_of(n, "kind").unwrap_or("note");
                 let at = str_of(n, "createdAt");
                 let body = str_of(n, "body").unwrap_or_default();
-                let note_agent = n.get("agent").filter(|a| a.is_object());
-                let author = match note_agent {
+                let author = match n.get("agent").filter(|a| a.is_object()) {
                     Some(a) => short_name(str_of(a, "name").unwrap_or(agent)),
                     None => str_of(n, "authorName").unwrap_or("Someone"),
                 };
-                let seed_owned;
-                let node = match note_agent {
-                    Some(a) => Node::Agent(str_of(a, "id").unwrap_or(agent_seed)),
-                    None => {
-                        seed_owned = str_of(n, "authorEmail").unwrap_or(author).to_owned();
-                        Node::Person(&seed_owned)
-                    }
-                };
                 let pos = notes.iter().position(|m| std::ptr::eq(*m, *n));
-                mark_day(ui, at, &mut day, &mut drawn, &mut prev_minor);
                 match kind {
                     "progress" => {
                         let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
                         let rest = if flat.is_empty() { "posted an update".to_owned() } else { flat };
-                        ui.add_space(timeline_gap(drawn, prev_minor, true));
-                        minor_line(ui, node, author, &rest, at);
-                        prev_minor = true;
+                        Row::line(at, Kind::Progress, author, rest)
                     }
                     "review" => {
-                        let (mark, verb) = if pos.is_some_and(|at| approved(&notes, at, state)) {
-                            (Mark::Approved, "approved the work")
+                        if pos.is_some_and(|at| approved(&notes, at, state)) {
+                            Row::line(at, Kind::Approved, author, "approved the work".to_owned())
                         } else {
-                            (Mark::Changes, "asked for changes")
-                        };
-                        ui.add_space(timeline_gap(drawn, prev_minor, true));
-                        minor_line(ui, Node::Mark(mark), author, verb, at);
-                        prev_minor = true;
+                            Row::line(at, Kind::Changes, author, "asked for changes".to_owned())
+                        }
                     }
                     _ => {
-                        let label = match kind {
-                            "question" => "asked",
-                            "answer" => "answered",
-                            "instruction" => "told the agent",
-                            "submission" => "submitted for review",
-                            _ => "noted",
+                        let (mark, label) = match kind {
+                            "question" => (Kind::Question, "asked"),
+                            "answer" => (Kind::Answer, "answered"),
+                            "instruction" => (Kind::Instruction, "told the agent"),
+                            "submission" => (Kind::Submitted, "submitted for review"),
+                            _ => (Kind::Note, "noted"),
                         };
-                        let node = match kind {
-                            "submission" => Node::Mark(Mark::Submitted),
-                            _ => node,
-                        };
-                        let waiting = f.delegate.and_then(|d| str_of(d, "state")) == Some("needs_input");
+                        let waiting = state == "needs_input";
                         let last_question = notes.iter().rev().find(|m| str_of(m, "kind") == Some("question"));
                         if kind == "question" && waiting && last_question.is_some_and(|m| std::ptr::eq(*m, *n)) {
-                            ui.add_space(timeline_gap(drawn, prev_minor, true));
-                            minor_line(ui, node, author, "asked the question above", at);
-                            prev_minor = true;
-                            drawn = true;
-                            continue;
+                            Row::line(at, Kind::Question, author, "asked the question above".to_owned())
+                        } else {
+                            let body_id = egui::Id::new(("feed:body", f.task_id, str_of(n, "id").unwrap_or_default(), i));
+                            Row { at, kind: mark, who: author, rest: label.to_owned(), private: private_kind(kind), body: Body::Text(body_id, body) }
                         }
-                        ui.add_space(timeline_gap(drawn, prev_minor, false));
-                        let body_id = egui::Id::new(("feed:body", f.task_id, str_of(n, "id").unwrap_or_default(), i));
-                        substantive(ui, node, author, label, at, private_kind(kind), body_id, body, |_| {});
-                        prev_minor = false;
                     }
                 }
             }
+        };
+        mark_day(ui, row.at, &mut day, &mut drawn, &mut prev_minor);
+        let minor = matches!(row.body, Body::None);
+        ui.add_space(timeline_gap(drawn, prev_minor, minor));
+        let node = feed_head(ui, row.kind, row.who, &row.rest, row.at, row.private);
+        nodes.push((node, !drawn));
+        match row.body {
+            Body::None => {}
+            Body::Text(id, body) => feed_card(ui, |ui| clamped_body(ui, id, body, colour::TEXT_2())),
+            Body::Plan(p) => feed_card(ui, |ui| {
+                super::mrkdwn::show(ui, str_of(p, "summary").unwrap_or_default(), colour::TEXT());
+                let open_id = egui::Id::new(("feed:plan", f.task_id, str_of(p, "id").unwrap_or_default()));
+                let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+                face::disclosure(ui, open_id.with("d"), "Full plan", None, &mut open);
+                ui.data_mut(|d| d.insert_temp(open_id, open));
+                if open {
+                    super::mrkdwn::show(ui, str_of(p, "plan").unwrap_or_default(), colour::TEXT_2());
+                }
+            }),
         }
+        prev_minor = minor;
         drawn = true;
     }
+
+    let stroke = egui::Stroke::new(1.0, colour::LINE_STRONG());
+    let segments = nodes
+        .windows(2)
+        .filter(|pair| !pair[1].1)
+        .filter_map(|pair| {
+            let (above, below) = (pair[0].0, pair[1].0);
+            let x = above.center().x;
+            let (top, bottom) = (above.bottom() + space::XXS, below.top() - space::XXS);
+            (bottom > top).then(|| egui::Shape::line_segment([pos2(x, top), pos2(x, bottom)], stroke))
+        })
+        .collect();
+    ui.painter().set(rail, egui::Shape::Vec(segments));
+}
+
+enum Body<'a> {
+    None,
+    Text(egui::Id, &'a str),
+    Plan(&'a Value),
+}
+
+struct Row<'a> {
+    at: Option<&'a str>,
+    kind: Kind,
+    who: &'a str,
+    rest: String,
+    private: bool,
+    body: Body<'a>,
+}
+
+impl<'a> Row<'a> {
+    fn line(at: Option<&'a str>, kind: Kind, who: &'a str, rest: String) -> Self {
+        Row { at, kind, who, rest, private: false, body: Body::None }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Progress,
+    Handoff,
+    Plan,
+    Submitted,
+    Approved,
+    Changes,
+    Question,
+    Answer,
+    Instruction,
+    Note,
+}
+
+impl Kind {
+    fn look(self) -> (&'static str, egui::Color32, egui::Color32) {
+        match self {
+            Kind::Progress => ("", colour::TEXT_FAINT(), colour::TRANSPARENT()),
+            Kind::Handoff => (icon::ARROW_BEND_UP_RIGHT, colour::TEXT_2(), colour::SURFACE_ACTIVE()),
+            Kind::Note => (icon::CHAT_TEXT, colour::TEXT_2(), colour::SURFACE_ACTIVE()),
+            Kind::Plan => (icon::LIST_CHECKS, colour::INFO(), colour::INFO_BG()),
+            Kind::Submitted => (icon::TRAY_ARROW_UP, colour::INFO(), colour::INFO_BG()),
+            Kind::Approved => (icon::CHECK, colour::OK(), colour::OK_BG()),
+            Kind::Changes => (icon::ARROW_U_UP_LEFT, colour::WARN(), colour::WARN_BG()),
+            Kind::Question => (icon::QUESTION, colour::ASK(), colour::ASK_BG()),
+            Kind::Answer => (icon::ARROW_BEND_DOWN_RIGHT, colour::ASK(), colour::ASK_BG()),
+            Kind::Instruction => (icon::PAPER_PLANE_TILT, colour::ASK(), colour::ASK_BG()),
+        }
+    }
+}
+
+const DISC: f32 = 18.0;
+
+fn paint_kind(p: &egui::Painter, c: egui::Pos2, kind: Kind) -> egui::Rect {
+    let (glyph, ink, fill) = kind.look();
+    if glyph.is_empty() {
+        p.circle_filled(c, 3.0, ink);
+        return egui::Rect::from_center_size(c, egui::Vec2::splat(6.0));
+    }
+    p.circle_filled(c, DISC / 2.0, fill);
+    p.circle_stroke(c, DISC / 2.0 - 0.5, egui::Stroke::new(1.0, ink.gamma_multiply(0.35)));
+    p.text(c, egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(text::SMALL), ink);
+    egui::Rect::from_center_size(c, egui::Vec2::splat(DISC))
+}
+
+fn feed_head(ui: &mut egui::Ui, kind: Kind, who: &str, rest: &str, at: Option<&str>, private: bool) -> egui::Rect {
+    let width = (NODE + space::MD + PROSE_W).min(ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, NODE), egui::Sense::hover());
+    let label = if rest.is_empty() { who.to_owned() } else { format!("{who} {rest}") };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+    let lock_id = response.id.with("private");
+    if let Some(a) = at {
+        response.on_hover_text(exact(a));
+    }
+    let p = ui.painter().clone();
+    let cy = rect.center().y;
+    let node = paint_kind(&p, pos2(rect.left() + NODE / 2.0, cy), kind);
+
+    let mut right = rect.right();
+    if let Some(a) = at {
+        let g = p.layout_no_wrap(day_time(a), egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT());
+        right -= g.size().x;
+        p.galley(pos2(right, cy - g.size().y / 2.0), g, colour::TEXT_FAINT());
+    }
+    if private {
+        let side = text::CAPTION + 1.0;
+        right -= space::SM + side;
+        let lock = egui::Rect::from_min_size(pos2(right, cy - side / 2.0), egui::Vec2::splat(side));
+        glyph::lock(&p, lock.center(), side, colour::TEXT_MUTED());
+        let hover = ui.interact(lock, lock_id, egui::Sense::hover());
+        hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, face::PRIVATE));
+        hover.on_hover_text(face::PRIVATE);
+    }
+
+    let who_galley = p.layout_no_wrap(
+        who.to_owned(),
+        egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())),
+        colour::TEXT(),
+    );
+    let mut x = rect.left() + NODE + space::MD;
+    p.galley(pos2(x, cy - who_galley.size().y / 2.0), who_galley.clone(), colour::TEXT());
+    x += who_galley.size().x + space::XS;
+    if !rest.is_empty() {
+        let max_w = (right - space::MD - x).max(0.0);
+        let g = w::truncated(ui, rest, egui::FontId::proportional(text::SMALL), colour::TEXT_MUTED(), max_w);
+        p.galley(pos2(x, cy - g.size().y / 2.0), g, colour::TEXT_MUTED());
+    }
+    node
+}
+
+fn feed_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let indent = NODE + space::MD;
+    let width = PROSE_W.min(ui.available_width() - indent);
+    ui.add_space(space::XS);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(indent);
+        egui::Frame::new()
+            .fill(colour::SURFACE())
+            .stroke(egui::Stroke::new(1.0, colour::LINE_SOFT()))
+            .corner_radius(radius::LG)
+            .inner_margin(egui::Margin::symmetric(space::MD as i8, (space::SM + space::XXS) as i8))
+            .show(ui, |ui| {
+                ui.set_width(width - 2.0 * space::MD - 2.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = space::XS;
+                    add(ui);
+                });
+            });
+    });
 }
 
 // ------------------------------------------------------------------- attach
@@ -956,16 +1071,21 @@ fn paint_node(ui: &mut egui::Ui, r: egui::Rect, node: &Node) {
     }
 }
 
-/// A subtle day separator — "Today", "Yesterday" — drawn once per day the
-/// timeline crosses, so a list that keeps the server's order still reads as
-/// one that moves through time.
 fn day_marker(ui: &mut egui::Ui, label: &str) {
-    ui.label(
-        RichText::new(label)
-            .size(text::CAPTION)
-            .family(egui::FontFamily::Name(theme::MEDIUM.into()))
-            .color(colour::TEXT_MUTED()),
+    let width = (NODE + space::MD + PROSE_W).min(ui.available_width());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::new(text::CAPTION, egui::FontFamily::Name(theme::MEDIUM.into())),
+        colour::TEXT_MUTED(),
     );
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    let p = ui.painter();
+    let x = rect.left() + galley.size().x + space::SM;
+    p.galley(rect.left_top(), galley, colour::TEXT_MUTED());
+    if x < rect.right() {
+        p.hline(x..=rect.right(), rect.center().y.round() + 0.5, egui::Stroke::new(1.0, colour::LINE_SOFT()));
+    }
 }
 
 /// Draws the separator the moment `at` crosses into a new day; a no-op
@@ -977,7 +1097,7 @@ fn mark_day(ui: &mut egui::Ui, at: Option<&str>, day: &mut String, drawn: &mut b
         ui.add_space(space::XL);
     }
     day_marker(ui, &label);
-    ui.add_space(space::XS);
+    ui.add_space(space::SM);
     *day = label;
     *drawn = false;
     *prev_minor = false;
@@ -990,66 +1110,9 @@ fn timeline_gap(drawn: bool, prev_minor: bool, minor: bool) -> f32 {
     if !drawn {
         0.0
     } else if prev_minor && minor {
-        space::XXS
+        space::SM
     } else {
-        space::MD
-    }
-}
-
-/// A single low-signal line: a small mark, who did it in ink, the rest
-/// muted, the time inline after — `entry`'s who/verb/time, at one line's
-/// height instead of a block's. No card, nothing to expand — the kind of
-/// event a reader's eye should pass over rather than stop at.
-fn minor_line(ui: &mut egui::Ui, node: Node, who: &str, rest: &str, at: Option<&str>) {
-    // Painted by hand into one pre-measured rect, the way `disclosure` and
-    // `pill` do: nesting a right-aligned layout inside a left-to-right one
-    // has the parent's cursor jump to the row's far right the moment
-    // anything is placed there, leaving nothing for a sibling after it.
-    let height = face::XS.max(text::SMALL * 1.3);
-    // The same measure `entry` reads at: NODE for the mark column, MD to its
-    // text, then a prose line — capped the same way, so a run of minor lines
-    // and the blocks between them share one left and right edge.
-    let width = (NODE + space::MD + PROSE_W).min(ui.available_width());
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let label = if rest.is_empty() { who.to_owned() } else { format!("{who} {rest}") };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
-    if let Some(a) = at {
-        response.on_hover_text(exact(a));
-    }
-
-    // The mark centred in a NODE-wide slot, not flush left of it: `entry`'s
-    // text starts at NODE + MD, and a smaller mark flush left of that same
-    // column read as a ragged edge against it.
-    let mark = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + NODE / 2.0, rect.center().y),
-        egui::Vec2::splat(face::XS),
-    );
-    paint_node(ui, mark, &node);
-
-    let p = ui.painter();
-    let who_galley = p.layout_no_wrap(
-        who.to_owned(),
-        egui::FontId::new(text::SMALL, egui::FontFamily::Name(theme::SEMIBOLD.into())),
-        colour::TEXT(),
-    );
-    let mut x = rect.left() + NODE + space::MD;
-    p.galley(egui::pos2(x, rect.center().y - who_galley.size().y / 2.0), who_galley.clone(), colour::TEXT());
-    x += who_galley.size().x;
-
-    // Measured up front so the rest of the line truncates around it rather
-    // than running under it — the same order `entry`'s row reads in, just
-    // painted by hand instead of laid out by egui.
-    let time = at.map(|a| p.layout_no_wrap(day_time(a), egui::FontId::proportional(text::CAPTION), colour::TEXT_FAINT()));
-    if !rest.is_empty() {
-        x += space::XS;
-        let time_w = time.as_ref().map_or(0.0, |g| g.size().x + space::SM);
-        let max_w = (rect.right() - time_w - x).max(0.0);
-        let rest_galley = w::truncated(ui, rest, egui::FontId::proportional(text::SMALL), colour::TEXT_MUTED(), max_w);
-        p.galley(egui::pos2(x, rect.center().y - rest_galley.size().y / 2.0), rest_galley.clone(), colour::TEXT_MUTED());
-        x += rest_galley.size().x + space::SM;
-    }
-    if let Some(g) = time {
-        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), colour::TEXT_FAINT());
+        space::LG
     }
 }
 

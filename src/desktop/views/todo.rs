@@ -10,7 +10,7 @@ use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::creds;
-use crate::desktop::design::{colour, radius, shell, size, space, text, theme, widgets as w};
+use crate::desktop::design::{colour, glyph, motion, radius, shell, size, space, text, theme, widgets as w};
 use crate::desktop::design::agent as face;
 
 const FILE: &str = "todos.json";
@@ -123,10 +123,11 @@ fn page(ui: &mut egui::Ui, s: &mut State) {
                         save(s);
                     }
                 }
+                let clear_age = motion::cleared(ui.ctx(), "todo", open.len());
                 if s.items.is_empty() {
                     empty(ui);
                 } else if open.is_empty() {
-                    all_clear(ui, done_n);
+                    all_clear(ui, done_n, clear_age);
                 } else {
                     ui.add_space(space::XS);
                 }
@@ -258,16 +259,27 @@ fn empty(ui: &mut egui::Ui) {
     ui.add_space(space::LG);
 }
 
-fn all_clear(ui: &mut egui::Ui, done_n: usize) {
+fn all_clear(ui: &mut egui::Ui, done_n: usize, age: Option<f32>) {
     ui.add_space(space::MD);
     ui.horizontal(|ui| {
         ui.add_space(space::MD);
         ui.spacing_mut().item_spacing.x = space::SM;
         let (r, _) = ui.allocate_exact_size(Vec2::splat(CHECK), Sense::hover());
-        ui.painter().circle_filled(r.center(), CHECK / 2.0, colour::OK().gamma_multiply(0.18));
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, icon::CHECK, egui::FontId::proportional(text::CAPTION), colour::OK());
+        let c = r.center();
+        let p = ui.painter();
+        let grown = age.map_or(1.0, |a| 0.85 + 0.15 * egui::emath::easing::back_out((a / 0.32).clamp(0.0, 1.0)));
+        if let Some(a) = age.filter(|a| *a >= 0.08) {
+            glyph::burst(p, c, &[colour::OK(), colour::ACCENT()], 6, (CHECK / 2.0, CHECK * 1.3), 1.6, motion::ease_out(((a - 0.08) / 0.52).clamp(0.0, 1.0)));
+        }
+        p.circle_filled(c, CHECK / 2.0 * grown, colour::OK().gamma_multiply(0.18));
+        let drawn = age.map_or(1.0, |a| motion::ease_out(((a - 0.10) / 0.24).clamp(0.0, 1.0)));
+        glyph::tick_partial(p, c, CHECK * 0.55, colour::OK(), drawn);
+        let fade = age.map_or(1.0, |a| motion::ease_out(((a - 0.14) / 0.24).clamp(0.0, 1.0)));
         let what = if done_n == 1 { "1 thing" } else { "everything" };
-        ui.label(RichText::new(format!("All clear. You ticked off {what}.")).size(text::SMALL).color(colour::TEXT_2()));
+        ui.scope(|ui| {
+            ui.set_opacity(fade);
+            ui.label(RichText::new(format!("All clear. You ticked off {what}.")).size(text::SMALL).color(colour::TEXT_2()));
+        });
     });
     ui.add_space(space::MD);
 }
