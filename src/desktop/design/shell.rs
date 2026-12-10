@@ -169,7 +169,9 @@ pub fn sidebar(
                 let clicked_recently = ctx
                     .data(|d| d.get_temp::<u64>(id.with("clicked")))
                     .is_some_and(|p| p + 2 >= ctx.cumulative_pass_nr());
-                if !clicked_recently {
+                let moved = ctx.data(|d| d.get_temp::<f32>(id.with("target"))).is_some_and(|t| t != target.top());
+                ctx.data_mut(|d| d.insert_temp(id.with("target"), target.top()));
+                if moved && !clicked_recently {
                     super::motion::snap(&ctx, id, target.top());
                 }
                 let top = super::motion::toward(&ctx, id, target.top(), 0.18, super::motion::ease_in_out);
