@@ -42,6 +42,8 @@ ditto -x -k "$TMP/Loop.zip" "$TMP"
 if pgrep -f "Loop.app/Contents/MacOS/acp-app" >/dev/null; then
   osascript -e 'quit app "Loop"' 2>/dev/null || true
   for _ in 1 2 3 4 5; do pgrep -f "Loop.app/Contents/MacOS/acp-app" >/dev/null || break; sleep 1; done
+  pkill -TERM -f "Loop.app/Contents/MacOS/acp-app" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do pgrep -f "Loop.app/Contents/MacOS/acp-app" >/dev/null || break; sleep 1; done
 fi
 
 # /Applications is writable for an admin user without sudo; fall back to sudo
