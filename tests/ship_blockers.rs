@@ -120,8 +120,15 @@ async fn nobody_ships_an_open_task(pool: PgPool) {
 
     // From `in_progress` anyone may ship it, with the evidence asked of anyone but the holder.
     sqlx::query("UPDATE task SET status = 'in_progress' WHERE id = $1").bind(id).execute(&pool).await.unwrap();
-    let (status, _) = call(&pool, "PATCH", &format!("/api/user/tasks/{id}"), &dhaval,
+    let (status, body) = call(&pool, "PATCH", &format!("/api/user/tasks/{id}"), &dhaval,
         json!({ "status": "shipped", "manualReason": "deployed from the console" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a teammate's reason is not evidence: {body}");
+    assert_eq!(status_of(&pool, id).await, ("in_progress".into(), false));
+
+    sqlx::query("INSERT INTO artifact (parent_type, parent_id, kind, url) VALUES ('task', $1, 'pr', 'https://github.com/a/b/pull/1')")
+        .bind(id).execute(&pool).await.unwrap();
+    let (status, _) = call(&pool, "PATCH", &format!("/api/user/tasks/{id}"), &dhaval,
+        json!({ "status": "shipped" })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(status_of(&pool, id).await, ("shipped".into(), true));
 }
@@ -449,4 +456,21 @@ async fn add_person_normalises_and_checks_the_domain(pool: PgPool) {
     assert_eq!((email.as_str(), name.as_str()), ("pratik@airtribe.live", "pratik"));
 
     assert!(matches!(people::add_person(&s, "x@gmail.com", "X").await, Err(AppError::BadRequest(_))));
+}
+
+#[sqlx::test]
+async fn the_completed_backfill_reopens_engineering_and_finishes_design(pool: PgPool) {
+    let (_, eng) = person(&pool, "e@airtribe.live", "backend", "member").await;
+    let (_, des) = person(&pool, "d@airtribe.live", "design", "member").await;
+    let (_, ph) = phase(&pool).await;
+    let built = task(&pool, ph, "completed", Some(eng)).await;
+    let drawn = task(&pool, ph, "completed", Some(des)).await;
+    let delivered = task(&pool, ph, "completed", Some(des)).await;
+    sqlx::query("UPDATE task SET done_at = now() WHERE id = $1").bind(delivered).execute(&pool).await.unwrap();
+
+    sqlx::query(include_str!("../migrations/20261210000031_completed_ships.sql")).execute(&pool).await.unwrap();
+
+    assert_eq!(status_of(&pool, built).await, ("in_progress".into(), false), "a PR that was ready is not yet out");
+    assert_eq!(status_of(&pool, drawn).await, ("handoff".into(), false));
+    assert_eq!(status_of(&pool, delivered).await, ("shipped".into(), true));
 }

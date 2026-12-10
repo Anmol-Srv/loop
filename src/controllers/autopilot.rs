@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgExecutor, PgTransaction};
@@ -13,6 +14,7 @@ use crate::models::task::{terminal_of, BLOCKER_RESOLVED};
 
 pub const PLAN_REVIEWS: [&str; 3] = ["all", "risky", "none"];
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(10);
 const MERGES_EVERY_NTH_SWEEP: u64 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
@@ -174,6 +176,8 @@ async fn answer_waiting(state: &AppState, minutes: i32) -> AppResult<()> {
     let due: Vec<Uuid> = sqlx::query_scalar(
         "SELECT t.id FROM task t
           WHERE t.agent_state = 'needs_input' AND t.default_answer IS NOT NULL
+            AND t.delegate_agent_id IS NOT NULL AND t.done_at IS NULL
+            AND t.status <> 'dropped' AND t.archived_at IS NULL
             AND (SELECT max(n.created_at) FROM note n WHERE n.task_id = t.id AND n.kind = 'question')
                 < now() - make_interval(mins => $1)",
     )
@@ -289,9 +293,13 @@ async fn finish_projects(state: &AppState) -> AppResult<()> {
 }
 
 async fn ship_merged(state: &AppState, a: &Autopilot) -> AppResult<()> {
-    let due: Vec<(Uuid, Uuid, bool, Option<String>, bool, Vec<String>)> = sqlx::query_as(
+    let due: Vec<(Uuid, Uuid, bool, Option<String>, bool, Vec<String>, Vec<String>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT t.id, t.assignee_person_id, t.delegate_agent_id IS NOT NULL, own.department, t.needs_change,
-                array_agg(a.url)
+                array_agg(a.url),
+                ARRAY(SELECT r.url FROM project_repo r JOIN phase ph ON ph.project_id = r.project_id
+                       WHERE ph.id = t.phase_id),
+                CASE WHEN t.delegate_agent_id IS NOT NULL THEN coalesce(t.delegated_at, t.created_at)
+                     ELSE t.created_at END
            FROM task t
            JOIN artifact a ON a.parent_type = 'task' AND a.parent_id = t.id AND a.kind = 'pr'
            LEFT JOIN person own ON own.id = t.assignee_person_id
@@ -307,9 +315,12 @@ async fn ship_merged(state: &AppState, a: &Autopilot) -> AppResult<()> {
     if due.is_empty() {
         return Ok(());
     }
-    let http = reqwest::Client::new();
-    for (id, person, held, department, needs_change, urls) in due {
-        if !all_merged(&http, &urls).await {
+    let http = reqwest::Client::builder()
+        .timeout(GITHUB_TIMEOUT)
+        .build()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    for (id, person, held, department, needs_change, urls, repos, since) in due {
+        if !all_merged(&http, &urls, &repos, since).await {
             continue;
         }
         let actor = bot(Some(person));
@@ -328,17 +339,23 @@ async fn ship_merged(state: &AppState, a: &Autopilot) -> AppResult<()> {
     Ok(())
 }
 
-async fn all_merged(http: &reqwest::Client, urls: &[String]) -> bool {
+async fn all_merged(http: &reqwest::Client, urls: &[String], repos: &[String], since: DateTime<Utc>) -> bool {
+    let repos: Vec<String> = repos.iter().filter_map(|r| repo_slug(r)).collect();
     for url in urls {
-        if merged(http, url).await != Some(true) {
+        let Some((owner, repo, number)) = pr_parts(url) else {
+            return false;
+        };
+        if !repos.contains(&format!("{owner}/{repo}").to_lowercase()) {
+            return false;
+        }
+        if !matches!(merged_at(http, owner, repo, number).await, Some(at) if at >= since) {
             return false;
         }
     }
     true
 }
 
-async fn merged(http: &reqwest::Client, url: &str) -> Option<bool> {
-    let (owner, repo, number) = pr_parts(url)?;
+async fn merged_at(http: &reqwest::Client, owner: &str, repo: &str, number: &str) -> Option<DateTime<Utc>> {
     let mut req = http
         .get(format!("https://api.github.com/repos/{owner}/{repo}/pulls/{number}"))
         .header("User-Agent", "loop-autopilot")
@@ -347,17 +364,32 @@ async fn merged(http: &reqwest::Client, url: &str) -> Option<bool> {
         req = req.bearer_auth(token);
     }
     let v: Value = req.send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
-    v.get("merged").and_then(Value::as_bool)
+    if v.get("merged").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    v.get("merged_at")?.as_str()?.parse().ok()
+}
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn pr_parts(url: &str) -> Option<(&str, &str, &str)> {
-    let rest = url.trim().split("github.com/").nth(1)?;
+    let rest = url.trim().strip_prefix("https://github.com/")?;
     let mut parts = rest.split('/');
     let (owner, repo, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let number = number.split(['#', '?']).next()?;
-    let valid = kind == "pull" && !owner.is_empty() && !repo.is_empty()
+    let valid = kind == "pull" && is_name(owner) && is_name(repo)
         && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
     valid.then_some((owner, repo, number))
+}
+
+fn repo_slug(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("github.com")?.1.trim_start_matches([':', '/']);
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?.trim_end_matches(".git");
+    (is_name(owner) && is_name(repo)).then(|| format!("{owner}/{repo}").to_lowercase())
 }
 
 async fn archive(state: &AppState, days: i32) -> AppResult<()> {
@@ -419,6 +451,17 @@ mod tests {
         assert_eq!(pr_parts("https://github.com/a/b/pull/12#issuecomment-1"), Some(("a", "b", "12")));
         assert_eq!(pr_parts("https://github.com/a/b/issues/12"), None);
         assert_eq!(pr_parts("https://gitlab.com/a/b/pull/12"), None);
+        assert_eq!(pr_parts("https://evilgithub.com/a/b/pull/12"), None);
+        assert_eq!(pr_parts("https://x.example/?github.com/a/b/pull/12"), None);
+        assert_eq!(pr_parts("https://github.com/a%2F..%2Fx/b/pull/12"), None);
+    }
+
+    #[test]
+    fn reads_a_project_repo() {
+        assert_eq!(repo_slug("https://github.com/Airtribe/API").as_deref(), Some("airtribe/api"));
+        assert_eq!(repo_slug("git@github.com:airtribe/api.git").as_deref(), Some("airtribe/api"));
+        assert_eq!(repo_slug("https://github.com/airtribe/api/tree/main").as_deref(), Some("airtribe/api"));
+        assert_eq!(repo_slug("https://gitlab.com/airtribe/api"), None);
     }
 
     #[test]

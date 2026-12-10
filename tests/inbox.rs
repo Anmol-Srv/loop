@@ -190,3 +190,36 @@ async fn a_note_reaches_everyone_on_the_task_and_anyone_mentioned(pool: PgPool) 
     ok(&pool, "POST", &format!("/api/user/tasks/{id}/notes"), &ana_token, json!({"body": "Fixed it."})).await;
     assert_eq!((notes(ana).await, notes(bo).await, notes(cleo).await, notes(dev).await), (1, 1, 1, 0), "the earlier commenter hears back, the author never does");
 }
+
+#[sqlx::test]
+async fn a_direct_messages_sender_stays_with_the_owner(pool: PgPool) {
+    let (owner, owner_id) = person(&pool, "anmol@airtribe.live").await;
+    let (mate, mate_id) = person(&pool, "pratik@airtribe.live").await;
+    let filed = task(&pool, owner_id, "Refund stuck for a learner", "open").await;
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent (owner_id, handle, name, runtime, can_intake)
+         VALUES ($1, 'slacker', 'Slack Agent', 'other', true) RETURNING id",
+    )
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO task_source (task_id, agent_id, kind, source_key, channel_name, author, private)
+         VALUES ($1, $2, 'slack', 'dm-1', 'Rahul', 'Rahul', true)",
+    )
+    .bind(filed)
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    heard(&pool, owner_id, filed, "note", 5).await;
+    heard(&pool, mate_id, filed, "note", 5).await;
+
+    let mine = ok(&pool, "GET", "/api/user/inbox", &owner, Value::Null).await;
+    assert_eq!(mine["items"][0]["source"]["author"], "Rahul");
+    let theirs = ok(&pool, "GET", "/api/user/inbox", &mate, Value::Null).await;
+    assert_eq!(theirs["items"][0]["source"]["author"], Value::Null, "{theirs}");
+    assert_eq!(theirs["items"][0]["source"]["channelName"], Value::Null, "{theirs}");
+    assert_eq!(theirs["items"][0]["source"]["agent"], "Slack Agent");
+}

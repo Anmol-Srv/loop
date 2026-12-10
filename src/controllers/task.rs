@@ -211,12 +211,13 @@ async fn move_task(
     // A task is moved by the person it is assigned to; an admin can override,
     // which is what an admin is for. Shipping is the exception: it records a
     // fact about production rather than about ownership, so anyone who knows
-    // it went out may say so — but only from `completed`, which the table
-    // enforces. Checked here, not in the route, so the CLI and a replayed
-    // proposal obey the same rule.
+    // it went out may say so, but only along the table and with the PR or
+    // commit attached. Checked here, not in the route, so the CLI and a
+    // replayed proposal obey the same rule.
     let mine = actor.person_id.is_some() && assignee == actor.person_id;
     // The holder (or an admin) moving by hand goes anywhere on the track; a
-    // teammate's ship still comes only from `completed`, through the table.
+    // teammate's ship goes through the table, and a typed reason is not
+    // evidence when it comes from someone who does not hold the task.
     let reason = if free && (admin || mine) {
         let to = free_moves(department, needs_change, &current);
         if !to.contains(&status.as_str()) {
@@ -228,7 +229,7 @@ async fn move_task(
         }
         manual_reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty())
     } else {
-        check_move(department, needs_change, &current, &status, &attached, manual_reason)?
+        check_move(department, needs_change, &current, &status, &attached, manual_reason.filter(|_| admin || mine))?
     };
     if !admin && !mine && !ANYONE.contains(&status.as_str()) {
         return Err(AppError::Forbidden(

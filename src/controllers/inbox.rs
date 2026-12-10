@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::db::AppState;
 use crate::errors::{AppError, AppResult};
-use crate::models::task::LIVE;
+use crate::models::task::{sees_agent_private, LIVE};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -44,6 +44,7 @@ const MOST: usize = 500;
 
 pub async fn list(state: &AppState, me: Uuid, view: View) -> AppResult<Value> {
     let order = view.order();
+    let private = sees_agent_private("$1");
     let sql = format!(
         "WITH pending AS (
            SELECT t.id AS task_id,
@@ -73,8 +74,10 @@ pub async fn list(state: &AppState, me: Uuid, view: View) -> AppResult<Value> {
                   coalesce(h.detail, '') AS detail,
                   coalesce(h.at, t.created_at) AS at, coalesce(h.unread, false) AS unread,
                   s.settled_at, s.snoozed_until,
-                  (SELECT json_build_object('kind', src.kind, 'author', src.author,
-                                            'channelName', src.channel_name, 'agent', a.name)
+                  (SELECT json_build_object('kind', src.kind,
+                                            'author', CASE WHEN NOT src.private OR {private} THEN src.author END,
+                                            'channelName', CASE WHEN NOT src.private OR {private} THEN src.channel_name END,
+                                            'agent', a.name)
                      FROM task_source src JOIN agent a ON a.id = src.agent_id
                     WHERE src.task_id = t.id AND NOT src.appended) AS source,
                   CASE WHEN s.settled_at IS NOT NULL AND coalesce(h.at, t.created_at) <= s.settled_at THEN 'settled'
@@ -149,7 +152,7 @@ pub async fn settle(state: &AppState, me: Uuid, tasks: &[Uuid]) -> AppResult<u64
     let mut tx = state.db.begin().await?;
     let n = sqlx::query(
         "INSERT INTO inbox_state (person_id, task_id, settled_at)
-         SELECT $1, t, now() FROM unnest($2::uuid[]) t
+         SELECT DISTINCT $1::uuid, t, now() FROM unnest($2::uuid[]) t
          ON CONFLICT (person_id, task_id)
          DO UPDATE SET settled_at = now(), snoozed_at = NULL, snoozed_until = NULL",
     )
@@ -178,7 +181,7 @@ pub async fn snooze(state: &AppState, me: Uuid, tasks: &[Uuid], until: DateTime<
     }
     Ok(sqlx::query(
         "INSERT INTO inbox_state (person_id, task_id, snoozed_at, snoozed_until)
-         SELECT $1, t, now(), $3 FROM unnest($2::uuid[]) t
+         SELECT DISTINCT $1::uuid, t, now(), $3::timestamptz FROM unnest($2::uuid[]) t
          ON CONFLICT (person_id, task_id)
          DO UPDATE SET snoozed_at = now(), snoozed_until = $3, settled_at = NULL",
     )

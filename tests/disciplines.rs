@@ -262,6 +262,13 @@ async fn anyone_ships_but_only_the_assignee_moves(pool: PgPool) {
     let response = acp_server::app::app(state.clone())
         .oneshot(req("PATCH", &format!("/api/user/tasks/{id}"), &theirs,
             Some(serde_json::json!({ "status": "shipped", "manualReason": "deployed from the console" })))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "a teammate ships on evidence, not a reason");
+
+    sqlx::query("INSERT INTO artifact (parent_type, parent_id, kind, url) VALUES ('task', $1, 'pr', 'https://github.com/a/b/pull/1')")
+        .bind(id).execute(&pool).await.unwrap();
+    let response = acp_server::app::app(state.clone())
+        .oneshot(req("PATCH", &format!("/api/user/tasks/{id}"), &theirs,
+            Some(serde_json::json!({ "status": "shipped" })))).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK, "anyone who knows it went out may say so");
 
     let response = acp_server::app::app(state.clone())

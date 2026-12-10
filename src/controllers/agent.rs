@@ -1817,6 +1817,8 @@ pub async fn answer_by_default(state: &AppState, task_id: Uuid, waited: &str) ->
     let recommendation: Option<String> = sqlx::query_scalar(
         "WITH old AS (SELECT default_answer FROM task
                        WHERE id = $1 AND agent_state = 'needs_input' AND default_answer IS NOT NULL
+                         AND delegate_agent_id IS NOT NULL AND done_at IS NULL
+                         AND status <> 'dropped' AND archived_at IS NULL
                        FOR UPDATE)
          UPDATE task t SET default_answer = NULL, agent_state = 'working'
            FROM old WHERE t.id = $1
