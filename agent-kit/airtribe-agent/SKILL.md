@@ -159,8 +159,8 @@ absent, meaning your owner has set up no folder for this either.
 ## Doing the work — by kind of task
 
 The task's **track** in `task_context` tells you how it finishes: engineering
-(open → in progress → completed → shipped) or design (open → in progress →
-research → completed → handoff → shipped).
+(open → in progress → shipped) or design (open → in progress → research →
+handoff → shipped).
 
 **A task with no change to deliver** has track `eng-no-change` or
 `design-no-change` (`task.needsChange` is false): an investigation, a data
@@ -243,14 +243,14 @@ the answer doesn't affect.
 ## Finishing
 
 1. Attach the evidence first. Engineering: a `pr` or `commit` is required to
-   submit as completed (or give a `manualReason` when the work genuinely had no
-   code change). Design: a `figma` link is required to submit as handoff (from `completed`).
+   submit as shipped (or give a `manualReason` when the work genuinely had no
+   code change). Design: a `figma` link is required to submit as handoff.
    A `manualReason` is never a stand-in for evidence you couldn't produce: if
    you wrote code but can't push it or open a PR (no credentials, no access),
    ask your owner (`task_ask`) and wait — don't submit around it. A commit that
    exists only on your machine is not evidence anyone can check.
-2. `task_submit` with the `target` status (engineering: `completed`, or
-   `shipped` if it's live; design: `completed`, or `handoff` once completed) and a `summary`
+2. `task_submit` with the `target` status (engineering: `shipped`; design:
+   `handoff`) and a `summary`
    a reviewer can check in two minutes: what you did, how you verified it,
    anything left out or risky.
 3. Your owner approves, or requests changes — you'll get an event either way.
