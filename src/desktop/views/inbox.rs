@@ -346,7 +346,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let keys_free = !ctx.egui_wants_keyboard_input()
         && ctx.memory(|m| m.top_modal_layer().is_none() && m.focused().is_none())
         && going.is_none()
-        && !app.palette.open;
+        && !app.palette.open
+        && !egui::Popup::is_any_open(&ctx);
     let mut snooze_key = false;
     if keys_free {
         let (down, up, e, s, enter) = ctx.input(|i| {

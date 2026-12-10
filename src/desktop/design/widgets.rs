@@ -962,7 +962,7 @@ pub fn popup(ctx: &egui::Context, p: Popup) {
         let list = d.get_temp_mut_or_default::<Shown>(egui::Id::new(POPUPS));
         let id = list.iter().map(|x| x.2).max().unwrap_or(0) + 1;
         // The same words again (a double click, a retry) restart the one shown.
-        list.retain(|x| x.0.title != p.title);
+        list.retain(|x| x.0.title != p.title || x.0.undo != p.undo || x.0.action != p.action);
         list.insert(0, (p, at, id, 0.0, None, None));
         list.truncate(3);
     });
