@@ -19,6 +19,28 @@ pub fn tick(p: &Painter, c: Pos2, size: f32, ink: Color32) {
     p.line_segment([elbow, pos2(c.x + s * 0.8, c.y - s * 0.62)], stroke(size, ink));
 }
 
+pub fn tick_partial(p: &Painter, c: Pos2, size: f32, ink: Color32, progress: f32) {
+    let s = size / 2.0;
+    let a = pos2(c.x - s * 0.75, c.y + s * 0.02);
+    let elbow = pos2(c.x - s * 0.18, c.y + s * 0.5);
+    let b = pos2(c.x + s * 0.8, c.y - s * 0.62);
+    let t = progress.clamp(0.0, 1.0);
+    let first = (t / 0.35).min(1.0);
+    p.line_segment([a, a + (elbow - a) * first], stroke(size, ink));
+    if t > 0.35 {
+        let second = (t - 0.35) / 0.65;
+        p.line_segment([elbow, elbow + (b - elbow) * second], stroke(size, ink));
+    }
+}
+
+pub fn burst(p: &Painter, c: Pos2, inks: &[Color32], count: usize, span: (f32, f32), radius: f32, t: f32) {
+    for k in 0..count {
+        let angle = (k as f32) * std::f32::consts::TAU / count as f32 + std::f32::consts::PI / count as f32;
+        let dist = span.0 + (span.1 - span.0) * t;
+        p.circle_filled(c + vec2(angle.cos(), angle.sin()) * dist, radius * (1.0 - t), inks[k % inks.len()]);
+    }
+}
+
 /// A cross.
 pub fn cross(p: &Painter, c: Pos2, size: f32, ink: Color32) {
     let s = size * 0.32;

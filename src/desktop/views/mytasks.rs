@@ -41,7 +41,6 @@ const TABLE: &str = "mytasks:table";
 /// filters change — not every frame.
 const SORTED: &str = "mytasks:sorted";
 const SHOWN: &str = "mytasks:shown";
-const QUICK: &str = "mytasks:quick";
 
 /// What the list is narrowed to. Every field unset is the whole list, so
 /// `Default` is "everything".
@@ -167,9 +166,8 @@ const COL_CREATED: f32 = 78.0;
 /// Alignment lives with the width, so "Created" sits over the age beneath it.
 /// Ranked by what a narrow window can do without. Title, status and project
 /// are why you open this screen, so they stay.
-const COLS: [Col; 6] = [
-    Col::left("Task", COL_TASK),
-    Col::fill("Description", COL_DESCRIPTION).rank(3),
+const COLS: [Col; 5] = [
+    Col::fill("Task", COL_TASK),
     Col::left("Priority", COL_PRIORITY).rank(1),
     Col::left("Status", COL_STATUS),
     Col::left("Project", COL_PROJECT),
@@ -335,15 +333,6 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
         (0..rows.len()).filter(|&i| keep(rows[i], &state)).collect::<Vec<usize>>()
     });
     let shown: Vec<&Value> = shown_ix.iter().map(|&i| rows[i]).collect();
-    if scope == Scope::All && !state.archived {
-        let counts = memo(ui.ctx(), scope.id(QUICK), (key, generation), || {
-            Quick::ALL.map(|q| rows.iter().filter(|t| str_at(t, "status") != Some("dropped") && q.holds(t)).count())
-        });
-        let count = |q: Quick| Quick::ALL.iter().position(|x| *x == q).map_or(0, |i| counts[i]);
-        if let Some(q) = super::home::quick_tabs(ui, state.quick, count) {
-            state.quick = if state.quick == Some(q) { None } else { Some(q) };
-        }
-    }
     filter_bar(ui, scope, &mut state, &projects, owners, departments, &mut view);
     ui.ctx().data_mut(|d| d.insert_temp(filters_id, state.clone()));
 
@@ -386,7 +375,7 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
             let mut sel = Sel::load(ui.ctx(), scope_key);
             sel.escape(ui.ctx());
             let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(app.net.as_mut().unwrap()));
-            let out = list(ui, scope, &groups, &viewer, &mut view.folded, picking.then_some(&sel), kit.as_ref());
+            let out = list(ui, scope, by == Group::Status, &groups, &viewer, &mut view.folded, picking.then_some(&sel), kit.as_ref());
             open_task = out.open.or(open_task);
             picked = out.picked.or(picked);
             if picking {
@@ -432,8 +421,84 @@ fn finish(app: &mut App, mut open_task: Option<String>, picked: Option<(Value, P
     }
 }
 
-/// Search, then the three menus. The count is not here: it rides on the
-/// table's heading, where a wrapped toolbar cannot run into it.
+fn quick_label(q: Quick) -> &'static str {
+    match q {
+        Quick::DoneWeek => "Done this week",
+    }
+}
+
+fn pick_filter(ui: &mut egui::Ui, label: &str, options: &[(String, String)], slot: &mut Option<String>) {
+    viz::submenu(ui, label, None, |ui| {
+        for (value, name) in options {
+            let on = slot.as_deref() == Some(value.as_str());
+            if viz::menu_choice(ui, name, on) {
+                *slot = if on { None } else { Some(value.clone()) };
+            }
+        }
+    });
+}
+
+fn filter_menu(
+    ui: &mut egui::Ui,
+    scope: Scope,
+    state: &mut State,
+    projects: &[&str],
+    owners: &[(String, String)],
+    departments: &[(String, String)],
+) {
+    let statuses: Vec<(String, String)> =
+        STATUSES.iter().map(|s| ((*s).to_owned(), status_label(s).to_owned())).collect();
+    pick_filter(ui, "Status", &statuses, &mut state.status);
+
+    let names: Vec<(String, String)> = projects.iter().map(|p| ((*p).to_owned(), (*p).to_owned())).collect();
+    pick_filter(ui, "Project", &names, &mut state.project);
+
+    let priorities: Vec<(String, String)> = (0..=4).map(|p| (p.to_string(), format!("P{p}"))).collect();
+    pick_filter(ui, "Priority", &priorities, &mut state.priority);
+
+    if scope == Scope::All {
+        pick_filter(ui, "Owner", owners, &mut state.owner);
+        pick_filter(ui, "Department", departments, &mut state.department);
+    }
+    viz::menu_rule(ui);
+    if viz::menu_choice(ui, "Archived", state.archived) {
+        state.archived = !state.archived;
+    }
+}
+
+fn filter_chip(ui: &mut egui::Ui, label: &str) -> bool {
+    c::removable_badge(ui, label, colour::TEXT_MUTED(), colour::TEXT())
+}
+
+fn active_filters(state: &State, owners: &[(String, String)], departments: &[(String, String)]) -> Vec<(&'static str, String)> {
+    let named = |list: &[(String, String)], key: &str| {
+        list.iter().find(|(v, _)| v == key).map_or_else(|| key.to_owned(), |(_, n)| n.clone())
+    };
+    let mut chips = Vec::new();
+    if let Some(s) = &state.status {
+        chips.push(("status", format!("Status: {}", status_label(s))));
+    }
+    if let Some(p) = &state.project {
+        chips.push(("project", format!("Project: {p}")));
+    }
+    if let Some(p) = &state.priority {
+        chips.push(("priority", format!("Priority: P{p}")));
+    }
+    if let Some(o) = &state.owner {
+        chips.push(("owner", format!("Owner: {}", named(owners, o))));
+    }
+    if let Some(d) = &state.department {
+        chips.push(("department", format!("Department: {}", named(departments, d))));
+    }
+    if let Some(q) = state.quick {
+        chips.push(("quick", quick_label(q).to_owned()));
+    }
+    if state.archived {
+        chips.push(("archived", "Archived".to_owned()));
+    }
+    chips
+}
+
 fn filter_bar(
     ui: &mut egui::Ui,
     scope: Scope,
@@ -443,28 +508,25 @@ fn filter_bar(
     departments: &[(String, String)],
     view: &mut View,
 ) {
+    let chips = active_filters(state, owners, departments);
     viz::toolbar(ui, |ui| {
-        viz::search(ui, "Search tasks, descriptions, projects…", &mut state.query);
+        viz::search(ui, "Search tasks, descriptions, projects\u{2026}", &mut state.query);
 
-        let statuses: Vec<(String, String)> =
-            STATUSES.iter().map(|s| ((*s).to_owned(), status_label(s).to_owned())).collect();
-        viz::select(ui, "Any status", &statuses, &mut state.status);
+        let trigger = viz::filter(ui, "Filter", !chips.is_empty(), true);
+        viz::click_menu(&trigger, |ui| filter_menu(ui, scope, state, projects, owners, departments));
 
-        let names: Vec<(String, String)> =
-            projects.iter().map(|p| ((*p).to_owned(), (*p).to_owned())).collect();
-        viz::select(ui, "All projects", &names, &mut state.project);
-
-        let priorities: Vec<(String, String)> =
-            (0..=4).map(|p| (p.to_string(), format!("P{p}"))).collect();
-        viz::select(ui, "Any priority", &priorities, &mut state.priority);
-
-        if scope == Scope::All {
-            viz::select(ui, "Anyone", owners, &mut state.owner);
-            viz::select(ui, "All departments", departments, &mut state.department);
-        }
-
-        if viz::filter(ui, "Archived", state.archived, false).clicked() {
-            state.archived = !state.archived;
+        for (key, label) in &chips {
+            if filter_chip(ui, label) {
+                match *key {
+                    "status" => state.status = None,
+                    "project" => state.project = None,
+                    "priority" => state.priority = None,
+                    "owner" => state.owner = None,
+                    "department" => state.department = None,
+                    "quick" => state.quick = None,
+                    _ => state.archived = false,
+                }
+            }
         }
 
         let mut groupings = vec![
@@ -474,8 +536,6 @@ fn filter_bar(
         if scope == Scope::All {
             groupings.push(("owner".to_owned(), "Group: Owner".to_owned()));
         }
-        // Not a filter, so it reads as a setting rather than a narrowing:
-        // the resting label is the current grouping, status included.
         viz::setting_select(ui, "Group: Status", &groupings, &mut view.group);
 
         if *state != State::default() && viz::clear(ui).clicked() {
@@ -530,15 +590,21 @@ fn keep(t: &Value, state: &State) -> bool {
 
 // --------------------------------------------------------------------- table
 
-fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &str, tick: Option<(bool, bool)>) -> bool {
+fn task_row(
+    row: &mut table::Cells<'_, '_, '_>,
+    t: &Value,
+    scope: Scope,
+    by_status: bool,
+    me: &str,
+    tick: Option<(bool, bool)>,
+) -> bool {
     let mut ticked = false;
     let status = str_at(t, "status").unwrap_or("open");
     let done = finished(t);
     let mine = scope == Scope::Mine || str_at(t, "assigneePersonId") == Some(me);
-    // All Tasks puts the owner second (COLS_ALL); every later column moves one.
     let o = usize::from(scope == Scope::All);
 
-    let lead = (!row.shows(2 + o)).then(|| t.get("priority").and_then(Value::as_i64).unwrap_or(4));
+    let lead = (!row.shows(1 + 2 * o)).then(|| t.get("priority").and_then(Value::as_i64).unwrap_or(4));
     row.at(0, |ui| {
         if let Some((on, shown)) = tick {
             ticked = bulk::tick(ui, on, shown).clicked();
@@ -564,15 +630,17 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
         row.at(1, |ui| owner_cell(ui, t));
     }
 
-    row.muted(1 + o, str_at(t, "body").unwrap_or_default().trim().lines().next().unwrap_or(""));
+    if scope == Scope::All {
+        row.muted(2, str_at(t, "body").unwrap_or_default().trim().lines().next().unwrap_or(""));
+    }
 
-    row.at(2 + o, |ui| {
+    row.at(1 + 2 * o, |ui| {
         if let Some(p) = t.get("priority").and_then(Value::as_i64) {
             c::priority(ui, p);
         }
     });
 
-    row.at(3 + o, |ui| {
+    row.at(2 + 2 * o, |ui| {
         if super::board::archived(t) {
             super::board::archived_chip(ui);
         } else {
@@ -580,9 +648,11 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
             // on a teammate's — the same split home's team-wide table makes.
             let agent = super::home::live_state(t, mine);
             match agent {
+                Some((label, _)) if by_status && label == status_label(status) => {}
                 Some((label, tone)) => {
                     c::state(ui, &label, tone).on_hover_text(status_label(status));
                 }
+                None if by_status => {}
                 None => {
                     c::state(ui, status_label(status), c::status_tone(status));
                 }
@@ -591,8 +661,8 @@ fn task_row(row: &mut table::Cells<'_, '_, '_>, t: &Value, scope: Scope, me: &st
     });
 
     // A standalone task reads "—", faint, like every empty cell.
-    row.muted(4 + o, str_at(t, "projectName").unwrap_or_default());
-    row.muted(5 + o, &age(str_at(t, "createdAt").unwrap_or_default()));
+    row.muted(3 + 2 * o, str_at(t, "projectName").unwrap_or_default());
+    row.muted(4 + 2 * o, &age(str_at(t, "createdAt").unwrap_or_default()));
     ticked
 }
 
@@ -732,6 +802,7 @@ struct Out {
 fn list(
     ui: &mut egui::Ui,
     scope: Scope,
+    by_status: bool,
     groups: &[Bucket<'_>],
     viewer: &Viewer,
     folded: &mut Vec<String>,
@@ -746,11 +817,13 @@ fn list(
     // The column labels ride on the first open group only; every group below
     // lines up under them.
     let mut header = true;
+    let mut after_open = false;
     for (gi, g) in groups.iter().enumerate() {
         let open = !folded.contains(&g.key);
         if gi > 0 {
-            ui.add_space(space::MD);
+            ui.add_space(if after_open { space::MD } else { space::XXS - ui.spacing().item_spacing.y });
         }
+        after_open = open;
         if group_header(ui, g, open).clicked() {
             if open {
                 folded.push(g.key.clone());
@@ -781,7 +854,7 @@ fn list(
             header,
             |row, i| {
                 let tick = sel.map(|s| (s.has(id_of(i)), any || hov == Some(i)));
-                if task_row(row, rows[i], scope, &viewer.me, tick) {
+                if task_row(row, rows[i], scope, by_status, &viewer.me, tick) {
                     ticked = Some(i);
                 }
             },
@@ -815,7 +888,7 @@ fn list(
 /// A group's heading in the list: a caret that folds it, its dot, its name
 /// and how many. The whole row is the target.
 fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), size::CONTROL + space::SM), egui::Sense::click());
     response.widget_info(|| {
         let state = if open { "expanded" } else { "collapsed" };
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{}, {}, {state}", g.label, g.count))
@@ -823,16 +896,17 @@ fn group_header(ui: &mut egui::Ui, g: &Bucket<'_>, open: bool) -> egui::Response
     let response = motion::operable(ui, response, radius::SM as f32);
     let hot = response.hovered() || response.has_focus();
     let fill = motion::hover_fill(ui, response.id.with("fill"), hot, colour::TRANSPARENT(), colour::SURFACE_HOVER());
+    let turn = motion::to(ui, response.id.with("turn"), open, motion::FAST);
     let p = ui.painter();
     if fill != colour::TRANSPARENT() {
         p.rect_filled(rect, radius::SM as f32, fill);
     }
-    let mut x = rect.left() + space::XS;
-    p.text(
+    let mut x = rect.left() + space::SM;
+    crate::desktop::design::glyph::caret(
+        p,
         egui::pos2(x + space::SM, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        if open { icon::CARET_DOWN } else { icon::CARET_RIGHT },
-        egui::FontId::proportional(text::SMALL),
+        text::SMALL,
+        turn,
         if hot { colour::TEXT_2() } else { colour::TEXT_FAINT() },
     );
     x += space::LG + space::XS;

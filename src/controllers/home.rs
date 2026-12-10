@@ -42,6 +42,7 @@ pub struct Home {
     /// Questions and submissions from my agents, on tasks assigned to me,
     /// and (`kind: "triage"`) tasks an intake agent filed for me.
     pub needs_attention: Vec<agent::Attention>,
+    pub autopilot: super::autopilot::Today,
 }
 
 /// Everyone's load, in one grouped query.
@@ -138,6 +139,7 @@ pub async fn home(state: &AppState, person_id: Uuid) -> AppResult<Home> {
     let projects = project::progress(state, None).await?;
     let team = team_capacity(state).await?;
     let needs_attention = agent::needs_attention(state, person_id).await?;
+    let autopilot = super::autopilot::today(&state.db).await?;
 
     Ok(Home {
         my_tasks,
@@ -145,5 +147,6 @@ pub async fn home(state: &AppState, person_id: Uuid) -> AppResult<Home> {
         projects,
         team,
         needs_attention,
+        autopilot,
     })
 }

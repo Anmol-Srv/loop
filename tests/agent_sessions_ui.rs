@@ -354,7 +354,7 @@ fn owner_sees_the_private_parts_and_a_teammate_does_not() {
     let f = task_fixtures("working", true);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
-    assert!(p.has("Agent session"));
+    assert!(p.has_part("seen "));
     assert!(p.has(NOW), "the now line");
     assert!(p.has("Logs"));
     assert!(p.placeholder("Tell Hermes"));
@@ -366,7 +366,7 @@ fn owner_sees_the_private_parts_and_a_teammate_does_not() {
     let f = task_fixtures("working", false);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
-    assert!(p.has("Agent session"));
+    assert!(p.has_part("seen "));
     assert!(p.has(NOW), "the now line is team-visible");
     assert!(p.has_part("Added roleBucket to the payload"), "progress is team-visible");
     assert!(!p.has("Logs"));
@@ -417,11 +417,72 @@ fn instruct_sends_on_cmd_enter() {
 }
 
 #[test]
+fn one_composer_switches_between_the_team_and_the_agent() {
+    let f = task_fixtures("working", true);
+    let app = RefCell::new(None);
+    let mut p = task_page(&app, &f);
+    assert!(p.placeholder("Tell Hermes"));
+    assert!(!p.placeholder("Leave a note"));
+    let with_switch = p.harness.query_all_by_label("Team").count();
+    p.harness.query_all_by_label("Team").last().unwrap().click();
+    p.steps(2);
+    assert!(p.placeholder("Note to everyone on this task"));
+    assert!(!p.placeholder("Tell Hermes"));
+    assert!(p.has("Post"));
+    drop(p);
+
+    let f = task_fixtures("working", false);
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(p.placeholder("Note to everyone on this task"));
+    assert_eq!(p.harness.query_all_by_label("Team").count(), with_switch - 1, "no switch when there is no agent to tell");
+}
+
+#[test]
+fn resources_have_one_add_menu_and_images_are_compact_cards() {
+    let mut f = task_fixtures("working", true);
+    for (key, value) in f.iter_mut() {
+        if *key == "task:one" {
+            value["files"] = json!([{"id": "f1", "name": "shot.png", "mime": "image/png", "size": 2048,
+                "addedBy": "Anmol Rao", "addedById": "x", "createdAt": ago(5)}]);
+        }
+    }
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(p.has("Open image shot.png"), "an image is a card like a link");
+    assert!(p.has("Add"));
+    assert!(!p.has("Upload file") && !p.has("+ Add link"));
+}
+
+#[test]
+fn the_main_button_is_the_next_step() {
+    let f = task_fixtures("needs_input", true);
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(p.has("Answer"));
+    assert!(!p.has("Approve plan"));
+    drop(p);
+
+    let mut f = task_fixtures("plan_review", true);
+    f.push(("task:plans", json!([{"id": "p1", "createdAt": ago(60), "summary": "Cache it.", "plan": "Step one.", "decision": null}])));
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(!p.has("Answer"));
+    assert!(p.harness.query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Approve plan")).count() >= 2, "the toolbar and the plan card");
+    drop(p);
+
+    let f = task_fixtures("working", true);
+    let app = RefCell::new(None);
+    let p = task_page(&app, &f);
+    assert!(!p.has("Hand off") && !p.has("Answer"), "an agent holds it: nothing to hand off");
+}
+
+#[test]
 fn question_takes_an_answer() {
     let f = task_fixtures("needs_input", true);
     let app = RefCell::new(None);
     let mut p = task_page(&app, &f);
-    assert!(p.has("asked"));
+    assert!(p.has("Hermes asked"));
     assert!(p.disabled("Send answer"));
     p.type_into("Answer Hermes", "Mark them unrated.");
     p.harness.get_by_label("Send answer").click();
@@ -481,7 +542,7 @@ fn what_waits_on_you_sits_under_the_title_and_the_finish_waits_for_the_review() 
     let f = task_fixtures("stopped", true);
     let app = RefCell::new(None);
     let p = task_page(&app, &f);
-    assert!(p.has("Mark shipped"), "taken back, the move is the owner's again");
+    assert!(p.has("Hand off"), "taken back, the owner's next step is to hand it off again");
 }
 
 #[test]
@@ -666,7 +727,7 @@ fn agents_page_is_cards_with_a_menu_and_revoked_tucked_away() {
     f.push(("agents:mine", my_agents()));
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Agents, None, (1440.0, 1300.0), false, false);
-    assert!(p.has("Skill: yes") && p.has("Watcher: no"));
+    assert!(p.has("Skill out of date \u{00B7} Watcher not running"));
     assert!(p.has("Continue setup"), "a waiting agent offers the way back in");
     assert!(p.has("Revoked"));
     assert!(!p.has("Hermes (old Mac)"), "revoked agents stay folded");
@@ -808,7 +869,12 @@ fn the_toolbar_keeps_the_actions_and_takes_the_title_once_it_scrolls_away() {
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Home, Some(TASK), (1440.0, 640.0), false, false);
     let title = "Rate leads by role bucket";
-    let bar = p.button("Team").rect();
+    let bar = p
+        .harness
+        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Team"))
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the Team crumb");
     let in_bar = |p: &Page<'_>| {
         p.harness.query_all_by_label(title).any(|n| {
             let y = n.rect().center().y;
