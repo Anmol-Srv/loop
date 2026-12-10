@@ -1320,11 +1320,13 @@ fn rail(
             c::chip(ui, status_label(status), c::status_tone(status), true);
             return;
         }
-        // Every move the server allows from here in one menu, the current
-        // state resting at the top — and nothing it would refuse.
+        // Every move the server allows from here in one menu, in track order
+        // with the current state ticked in its place — and nothing it would refuse.
         let options: Vec<(String, String)> = r
-            .moves
+            .track
+            .states()
             .iter()
+            .filter(|s| **s == status || r.moves.contains(s))
             .map(|s| ((*s).to_owned(), status_label(s).to_owned()))
             .collect();
         let mut slot: Option<String> = None;
@@ -1347,7 +1349,7 @@ fn rail(
             return;
         }
         let options: Vec<(String, String)> =
-            (0..=4).filter(|p| Some(*p) != priority).map(|p| (p.to_string(), word(p))).collect();
+            (0..=4).map(|p| (p.to_string(), word(p))).collect();
         let mut slot: Option<String> = None;
         let current = priority.map_or_else(|| "No priority".to_owned(), word);
         viz::value_select(ui, &current, &options, &mut slot);
@@ -1649,9 +1651,9 @@ impl Track {
             Track::Eng => &[
                 "open",
                 "in_progress",
-                "blocked",
                 "completed",
                 "shipped",
+                "blocked",
                 "dropped",
             ],
             Track::Design => &[

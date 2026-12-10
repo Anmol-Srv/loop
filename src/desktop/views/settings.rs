@@ -1020,7 +1020,6 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let mut dept_slot: Option<String> = None;
             let dept_options: Vec<(String, String)> = MEMBER_DEPARTMENTS
                 .iter()
-                .filter(|d| **d != department)
                 .map(|d| (d.to_string(), c::sentence(d)))
                 .collect();
             viz::value_select(ui, &c::sentence(department), &dept_options, &mut dept_slot);
@@ -1035,7 +1034,6 @@ fn member_row(ui: &mut egui::Ui, net: &mut Net, row: &Value, s: &mut State, me_i
             let mut role_slot: Option<String> = None;
             let role_options: Vec<(String, String)> = MEMBER_ROLES
                 .iter()
-                .filter(|r| **r != role)
                 .map(|r| (r.to_string(), c::sentence(r)))
                 .collect();
             viz::value_select(ui, &c::sentence(role), &role_options, &mut role_slot);

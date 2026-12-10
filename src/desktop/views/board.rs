@@ -814,8 +814,7 @@ fn rail(
             }
             return;
         }
-        let options: Vec<(String, String)> =
-            owned(&PROJECT_STATUSES).into_iter().filter(|(v, _)| v != status).collect();
+        let options = owned(&PROJECT_STATUSES);
         let mut slot = None;
         viz::dot_value_select(ui, c::status_colour(status), status_label(status), &options, &mut slot);
         if let Some(next) = slot {
@@ -830,8 +829,7 @@ fn rail(
             return;
         }
         let current = PRIORITIES[priority as usize];
-        let options: Vec<(String, String)> =
-            owned(&PRIORITIES).into_iter().filter(|(v, _)| v != current.0).collect();
+        let options = owned(&PRIORITIES);
         let mut slot = None;
         viz::value_select(ui, current.1, &options, &mut slot);
         if let Some(p) = slot.and_then(|p| p.parse::<i32>().ok()) {

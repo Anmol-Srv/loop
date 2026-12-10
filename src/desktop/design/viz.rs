@@ -622,19 +622,20 @@ fn select_styled(
         .unwrap_or_else(|| any.to_owned());
 
     let response = filter_with(ui, &shown, slot.is_some() || resting_is_value, true, quiet, lead);
+    let face = if quiet { response.rect.translate(Vec2::new(-space::SM, 0.0)) } else { response.rect };
     let menu = egui::Popup::menu(&response)
+        .anchor(face)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame())
-        .width(response.rect.width().max(MENU_MIN_W))
+        .width(face.width().max(MENU_MIN_W))
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // A value select's resting label is the current value, which is
             // also one of the options: listing both showed it twice ("P2
             // Normal" above "P2 Normal"). So the current value stays in its
             // own place, ticked, and picking it again changes nothing.
-            // Callers that leave the current value out of `options` (a
-            // status offering only legal moves, "Group: Status" as the way
-            // back) still get it as the leading row.
+            // Callers that leave the current value out of `options` ("Group:
+            // Status" as the way back) still get it as the leading row.
             let listed = resting_is_value && options.iter().any(|(_, label)| label == any);
             let unchanged = slot.is_none();
             let current = |label: &str| listed && unchanged && label == any;
@@ -648,7 +649,7 @@ fn select_styled(
                 }
             }
         });
-    grow_menu(ui.ctx(), &menu, response.rect);
+    grow_menu(ui.ctx(), &menu, face);
     response
 }
 
