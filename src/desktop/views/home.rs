@@ -1,5 +1,5 @@
 //! Home shows team progress or work currently assigned to the viewer.
-//! The same rollup feeds the Inbox team digest. Project alerts, workload
+//! Project alerts, workload
 //! and active agents belong to the team view only.
 //!
 //! Two fetches. `GET /api/user/home` carries the projects rollup and the team
@@ -110,36 +110,6 @@ fn autopilot_strip(app: &App, ui: &mut egui::Ui) {
             ui.label(RichText::new(line).size(text::SMALL).color(colour::TEXT_2()));
         });
         ui.add_space(space::LG);
-    }
-}
-
-pub fn digest(ctx: &egui::Context, net: &mut Net) -> String {
-    net.get_once(HOME, "/api/user/home");
-    net.get_once(TASKS, "/api/user/tasks");
-    if net.data(HOME).is_none() || net.data(TASKS).is_none() {
-        return "Loading\u{2026}".to_owned();
-    }
-    let stamp = (net.generation(HOME), net.generation(TASKS), Utc::now().timestamp() / 3600);
-    let (home, tasks) = (net.shared(HOME), net.shared(TASKS));
-    let d = memo(ctx, egui::Id::new(DERIVED), stamp, || derive(home, tasks, None));
-    let mut parts = Vec::new();
-    match d.alerts.len() {
-        0 => {}
-        1 => parts.push("1 thing needs a look".to_owned()),
-        n => parts.push(format!("{n} things need a look")),
-    }
-    let handled: i64 = net
-        .data(HOME)
-        .and_then(|h| h.get("autopilot"))
-        .and_then(Value::as_object)
-        .map_or(0, |o| o.values().filter_map(Value::as_i64).sum());
-    if handled > 0 {
-        parts.push(format!("Autopilot handled {handled} in the last day"));
-    }
-    if parts.is_empty() {
-        "All quiet".to_owned()
-    } else {
-        parts.join(" \u{00B7} ")
     }
 }
 
