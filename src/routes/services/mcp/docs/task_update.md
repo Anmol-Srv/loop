@@ -14,40 +14,30 @@ recorded instead; the task must already exist, so a bad `taskId` still errors.
 | `status` | string | no | Depends on the track (below). |
 | `manualReason` | string | no | Why the work is finished with nothing to point at. |
 
-A task's track is its assignee's department:
-
-| Track | Flow |
-| --- | --- |
-| engineering (`frontend`, `backend`) | `open` → `in_progress` → `completed` → `shipped` |
-| design | `open` → `in_progress` → `handoff` → `completed` |
-
-A task moves one step at a time: forward along its flow, or back one step.
-`blocked` and `dropped` are reachable from anything but `dropped`; `blocked`
-returns to `in_progress`, `dropped` returns to `open`. Any other move is a
-`BAD_REQUEST` that names the legal next states — `GET /api/user/tracks` returns
-the whole table. `shipped` may be set by anyone, but only from `completed`.
-`triage` (where an intake agent's filings land) leaves only to `open` (accept)
-or `dropped` (dismiss), and nothing moves into it.
-
-Two transitions want evidence first: engineering `completed` needs a `pr` or
-`commit` artifact, and design `handoff` needs a `figma` one. Either will accept
-`manualReason` instead — the work is recorded as done without a link rather
-than waved through.
 | `personEmail` | string | no | Assign to a person by email. |
 | `agentLabel` | string | no | Assign to the newest active token with this label. |
 
 Passing neither `status` nor an assignee unassigns the task.
 
+Read the latest task and `GET /api/user/tracks` before moving it.
+Engineering work with a change goes from `open` to `in_progress` to `shipped`.
+Design may enter `research` and goes through `handoff` before shipping.
+Work without a change ends at `completed`. Use `blocked` for a dependency,
+then `in_progress` on resumption. Intake alone creates `triage` tasks.
+
+Attach a PR or commit for engineering delivery and a Figma link for design
+handoff. Reserve `manualReason` for work genuinely lacking an artifact.
+
 ## Returns
 
 `{"status":"applied","entity":{…task…}}` or `{"status":"proposed","changeId":"…"}`.
 
-## Example — mark a task completed
+## Example — start work
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"tools/call",
  "params":{"name":"task_update",
-           "arguments":{"taskId":"7c9e…","status":"completed"}}}
+           "arguments":{"taskId":"7c9e…","status":"in_progress"}}}
 ```
 
 Required scope: `propose` or `write`.

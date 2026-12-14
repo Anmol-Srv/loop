@@ -193,6 +193,11 @@ pub(super) fn show_all(ctx: &egui::Context, quick: Option<Quick>, owner: Option<
     ctx.data_mut(|d| d.insert_temp(Scope::All.id(FILTERS), state));
 }
 
+pub(super) fn show_remaining(ctx: &egui::Context, priority: usize, owner: Option<String>) {
+    let state = State { quick: Some(Quick::Remaining), priority: Some(priority.to_string()), owner, ..State::default() };
+    ctx.data_mut(|d| d.insert_temp(Scope::All.id(FILTERS), state));
+}
+
 /// My Tasks: what is assigned to you.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     page(app, ui, Scope::Mine);
@@ -375,7 +380,7 @@ fn page(app: &mut App, ui: &mut egui::Ui, scope: Scope) {
             let mut sel = Sel::load(ui.ctx(), scope_key);
             sel.escape(ui.ctx());
             let kit = (picking && !sel.ids.is_empty()).then(|| Kit::of(app.net.as_mut().unwrap()));
-            let out = list(ui, scope, by == Group::Status, &groups, &viewer, &mut view.folded, picking.then_some(&sel), kit.as_ref());
+            let out = list(ui, scope, &groups, &viewer, &mut view.folded, picking.then_some(&sel), kit.as_ref());
             open_task = out.open.or(open_task);
             picked = out.picked.or(picked);
             if picking {
@@ -423,6 +428,7 @@ fn finish(app: &mut App, mut open_task: Option<String>, picked: Option<(Value, P
 
 fn quick_label(q: Quick) -> &'static str {
     match q {
+        Quick::Remaining => "Unfinished",
         Quick::DoneWeek => "Done this week",
     }
 }
@@ -594,7 +600,6 @@ fn task_row(
     row: &mut table::Cells<'_, '_, '_>,
     t: &Value,
     scope: Scope,
-    by_status: bool,
     me: &str,
     tick: Option<(bool, bool)>,
 ) -> bool {
@@ -644,18 +649,9 @@ fn task_row(
         if super::board::archived(t) {
             super::board::archived_chip(ui);
         } else {
-            // A live delegate says "you" on your own rows and the owner's name
-            // on a teammate's — the same split home's team-wide table makes.
-            let agent = super::home::live_state(t, mine);
-            match agent {
-                Some((label, _)) if by_status && label == status_label(status) => {}
-                Some((label, tone)) => {
-                    c::state(ui, &label, tone).on_hover_text(status_label(status));
-                }
-                None if by_status => {}
-                None => {
-                    c::state(ui, status_label(status), c::status_tone(status));
-                }
+            let state = c::state(ui, status_label(status), c::status_tone(status));
+            if let Some((label, _)) = super::home::live_state(t, mine) {
+                state.on_hover_text(label);
             }
         }
     });
@@ -802,7 +798,6 @@ struct Out {
 fn list(
     ui: &mut egui::Ui,
     scope: Scope,
-    by_status: bool,
     groups: &[Bucket<'_>],
     viewer: &Viewer,
     folded: &mut Vec<String>,
@@ -854,7 +849,7 @@ fn list(
             header,
             |row, i| {
                 let tick = sel.map(|s| (s.has(id_of(i)), any || hov == Some(i)));
-                if task_row(row, rows[i], scope, by_status, &viewer.me, tick) {
+                if task_row(row, rows[i], scope, &viewer.me, tick) {
                     ticked = Some(i);
                 }
             },

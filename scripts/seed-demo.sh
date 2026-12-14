@@ -67,7 +67,7 @@ done
 # A task's track follows its assignee's department, so assign before moving.
 mk() { # phase-id  title  assignee-email  status
   local id
-  id=$(api POST "/api/user/phases/$1/tasks" "$H" "{\"title\":\"$2\"}" | ent) || return 1
+  id=$(api POST "/api/user/phases/$1/tasks" "$H" "{\"priority\":2,\"status\":\"open\",\"title\":\"$2\"}" | ent) || return 1
   [ -z "$3" ] || api POST "/api/user/tasks/$id/assign" "$H" "{\"personEmail\":\"$3\"}" >/dev/null || return 1
   [ "$4" = open ] || api PATCH "/api/user/tasks/$id" "$H" "{\"status\":\"$4\"}" >/dev/null || return 1
   echo "$id"

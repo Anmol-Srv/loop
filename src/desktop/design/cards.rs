@@ -84,7 +84,7 @@ pub fn priority(ui: &mut Ui, p: i64) -> Response {
     let ink = match p {
         0 => colour::DANGER(),
         1 => colour::WARN(),
-        _ => return ui.allocate_response(Vec2::ZERO, Sense::hover()),
+        _ => colour::TEXT_2(),
     };
     ui.add(
         egui::Label::new(

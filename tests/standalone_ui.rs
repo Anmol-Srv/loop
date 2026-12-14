@@ -120,6 +120,12 @@ impl Page<'_> {
     fn dialog_open(&self) -> bool {
         self.has("Create task")
     }
+    fn choose_fields(&mut self) {
+        self.click(egui::accesskit::Role::ComboBox, "Priority *");
+        self.button("P3 Low");
+        self.click(egui::accesskit::Role::ComboBox, "Status *");
+        self.button("Open");
+    }
     fn type_title(&mut self, s: &str) {
         self.harness.get_by(|n| n.placeholder().is_some_and(|h| h.starts_with("e.g. Fix the saved-card"))).focus();
         self.steps(1);
@@ -191,15 +197,21 @@ fn new_task_from_my_tasks_creates_and_closes() {
     let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1000.0), false);
     p.button("New task");
     assert!(p.dialog_open());
-    // Assigned to me and P2 until changed; no project is the default.
+    // Assigned to me, with both required selections empty.
     assert!(p.has("Anmol Srivastava \u{00B7} Backend"));
-    assert!(p.has("P2 Normal") || p.has("P2"));
+    assert!(p.has("Priority *") && p.has("Status *"));
     assert!(p.has("No category") && p.has("No project"));
 
     // Nothing to create without a title.
     let create = |p: &Page<'_>| p.harness.get_by_label("Create task").accesskit_node().is_disabled();
     assert!(create(&p));
     p.type_title("Rotate the webhook secret");
+    assert!(create(&p));
+    p.click(egui::accesskit::Role::ComboBox, "Priority *");
+    p.button("P2 Normal");
+    assert!(create(&p));
+    p.click(egui::accesskit::Role::ComboBox, "Status *");
+    p.button("In progress");
     assert!(!create(&p));
 
     p.click(egui::accesskit::Role::ComboBox, "No project");
@@ -259,6 +271,7 @@ fn files_given_to_the_form_wait_for_the_task_then_upload() {
     let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1000.0), false);
     p.button("New task");
     p.type_title("Checkout totals look wrong");
+    p.choose_fields();
     p.harness.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(shot.clone())));
     p.steps(1);
     p.wait_for("loop-new-task-shot.png", 1);
@@ -300,6 +313,10 @@ fn escape_closes_and_cmd_enter_submits() {
     p.type_title("From the keyboard");
     p.harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     p.steps(2);
+    assert!(!p.has("Creating…"));
+    p.choose_fields();
+    p.harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    p.steps(2);
     assert!(p.has("Creating\u{2026}"), "Cmd+Enter submits");
     p.seed("newtask:create", json!({"id": "new"}));
     p.steps(3);
@@ -335,6 +352,7 @@ fn tables_show_a_dash_for_no_project() {
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1000.0), false);
     assert!(p.has(ALONE_TITLE));
+    assert!(p.has("P2") && p.has("In progress"));
     assert!(p.has("\u{2014}"), "My Tasks' Project column");
     assert!(p.harness.query_all_by_label("Checkout redesign").next().is_some());
     drop(p);
@@ -342,6 +360,7 @@ fn tables_show_a_dash_for_no_project() {
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::AllTasks, None, (1440.0, 1300.0), false);
     assert!(p.has(ALONE_TITLE));
+    assert!(p.has("P2") && p.has("In progress"));
     assert!(p.has("\u{2014}"), "All tasks' Project column");
 }
 
@@ -416,8 +435,54 @@ fn renders() {
         let app = RefCell::new(None);
         let mut p = page(&app, &f, Tab::MyTasks, Some(ALONE), (width, 1100.0), true);
         save(&mut p, "task-page", label);
+        if p.has("Properties") {
+            p.button("Properties");
+            p.steps(5);
+        }
         p.click(egui::accesskit::Role::ComboBox, "No project");
         p.steps(3);
         save(&mut p, "task-project-picker", label);
     }
+}
+
+#[test]
+fn home_switches_between_team_and_personal_progress() {
+    let mut f = base();
+    let tasks = &mut f.iter_mut().find(|(key, _)| *key == "home:tasks").unwrap().1;
+    tasks[1]["assigneePersonId"] = json!(PRIYA);
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1300.0), false);
+    p.harness.get_by_label("Home").click();
+    p.steps(4);
+    assert!(p.has("Task activity") && p.has("Remaining by priority"));
+    assert!(p.has("0 of 2 finished"));
+    p.harness.get_by_label("My progress").click();
+    p.steps(4);
+    assert!(p.has("0 of 1 finished"));
+    assert!(!p.has("Live work per person"));
+}
+
+#[test]
+fn daily_activity_and_priority_drilldown_keep_the_personal_scope() {
+    let mut f = base();
+    let mut other = in_project();
+    other["priority"] = json!(1);
+    other["assigneePersonId"] = json!(PRIYA);
+    other["assigneeEmail"] = json!("priya@airtribe.live");
+    for (key, rows) in &mut f {
+        if matches!(*key, "home:tasks" | "mytasks:all") {
+            rows[1] = other.clone();
+        }
+    }
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Home, None, (820.0, 1300.0), false);
+    p.harness.get_by_label("My progress").click();
+    p.steps(3);
+    p.harness.get_by_label("7 days").click();
+    p.steps(3);
+    assert!(p.harness.query_all_by_label_contains("1 created, 0 finished").next().is_some());
+    p.button("P1 High, 1 remaining");
+    assert!(p.app.borrow().as_ref().unwrap().tab == Tab::AllTasks);
+    assert!(p.has(ALONE_TITLE));
+    assert!(!p.has("Rate leads by role bucket"));
 }

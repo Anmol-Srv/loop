@@ -60,7 +60,7 @@ fn message(json: &Value) -> &str {
 /// A project made by `token` with one task assigned to `assignee`: (project, task).
 async fn project(pool: &PgPool, token: &str, name: &str, assignee: Uuid) -> (String, String) {
     let (status, json) = send(pool, "POST", "/api/user/projects", token, json!({
-        "name": name, "tasks": [{ "title": format!("{name} work"), "assigneeId": assignee }]
+        "name": name, "tasks": [{ "priority": 2, "status": "open", "title": format!("{name} work"), "assigneeId": assignee }]
     }))
     .await;
     assert_eq!(status, StatusCode::OK, "{json}");
@@ -131,49 +131,36 @@ async fn the_creator_archives_and_restores_and_the_lists_follow(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn only_the_creators_or_an_admin_may(pool: PgPool) {
+async fn team_members_can_manage_projects_and_tasks(pool: PgPool) {
     let (dhaval, dhaval_id) = person(&pool, "dhaval@airtribe.live", "member").await;
     let (anmol, anmol_id) = person(&pool, "anmol@airtribe.live", "member").await;
     let (evana, _) = person(&pool, "evana@airtribe.live", "manager").await;
     let (boss, _) = person(&pool, "boss@airtribe.live", "admin").await;
     let (p, _) = project(&pool, &dhaval, "Checkout", dhaval_id).await;
 
-    for (token, can) in [(&dhaval, true), (&anmol, false), (&boss, true)] {
+    for token in [&dhaval, &anmol, &boss] {
         let shown = get(&pool, token, &format!("/api/user/projects/{p}")).await;
-        assert_eq!((shown["canArchive"].as_bool(), shown["canDelete"].as_bool()), (Some(can), Some(can)));
-    }
-    for (method, uri) in [("POST", format!("/api/user/projects/{p}/archive")), ("DELETE", format!("/api/user/projects/{p}"))] {
-        let (status, json) = send(&pool, method, &uri, &anmol, Value::Null).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
-        let verb = if method == "POST" { "archive" } else { "delete" };
-        assert_eq!(message(&json), format!("Only Dhaval, who created this project, or an admin can {verb} it."));
+        assert_eq!((shown["canArchive"].as_bool(), shown["canDelete"].as_bool()), (Some(true), Some(true)));
     }
 
-    // Anmol adds a task to Dhaval's project: it is Anmol's and Dhaval's.
+    // A teammate can manage a task even when they created neither it nor its project.
     let (status, json) =
-        send(&pool, "POST", &format!("/api/user/projects/{p}/tasks"), &anmol, json!({ "title": "Refunds", "assigneeId": anmol_id }))
+        send(&pool, "POST", &format!("/api/user/projects/{p}/tasks"), &anmol, json!({ "priority": 2, "status": "open", "title": "Refunds", "assigneeId": anmol_id }))
             .await;
     assert_eq!(status, StatusCode::OK, "{json}");
     let t = json["data"]["id"].as_str().unwrap().to_owned();
-    for (token, can) in [(&anmol, true), (&dhaval, true), (&evana, false), (&boss, true)] {
-        assert_eq!(get(&pool, token, &format!("/api/user/tasks/{t}")).await["canDelete"], can);
+    for token in [&anmol, &dhaval, &evana, &boss] {
+        assert_eq!(get(&pool, token, &format!("/api/user/tasks/{t}")).await["canDelete"], true);
     }
-    let (status, json) = send(&pool, "DELETE", &format!("/api/user/tasks/{t}"), &evana, Value::Null).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
-    assert_eq!(
-        message(&json),
-        "Only Anmol, who created this task, Dhaval, who created its project, or an admin can delete it."
-    );
-    let (status, _) = send(&pool, "POST", &format!("/api/user/tasks/{t}/archive"), &dhaval, json!({})).await;
+    let (status, _) = send(&pool, "DELETE", &format!("/api/user/tasks/{t}"), &evana, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
 
-    // A row nobody is recorded as creating is an admin's.
+    // A missing creator on a legacy project does not prevent team management.
     sqlx::query("UPDATE project SET created_by = NULL").execute(&pool).await.unwrap();
-    let (status, json) = send(&pool, "POST", &format!("/api/user/projects/{p}/archive"), &dhaval, json!({})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(message(&json), "Only an admin can archive this project \u{2014} nobody is recorded as creating it.");
-    let (status, json) = send(&pool, "POST", &format!("/api/user/projects/{p}/archive"), &boss, json!({})).await;
+    let (status, json) = send(&pool, "POST", &format!("/api/user/projects/{p}/archive"), &anmol, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, _) = send(&pool, "DELETE", &format!("/api/user/projects/{p}"), &evana, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[sqlx::test]

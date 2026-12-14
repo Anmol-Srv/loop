@@ -151,7 +151,7 @@ async fn the_agent_reads_its_owners_folder(pool: PgPool) {
     let (dhaval, _) = person(&pool, "dhaval@airtribe.live", "member").await;
     let p = project(&pool, &anmol, json!({
         "name": "Payments", "repoUrl": "https://github.com/airtribe/payments-api",
-        "tasks": [{ "title": "Wire checkout", "assigneeId": me }],
+        "tasks": [{ "priority": 2, "status": "open", "title": "Wire checkout", "assigneeId": me }],
     })).await;
     let pid = p["id"].as_str().unwrap();
     let repo = ok(&pool, "GET", &format!("/api/user/projects/{pid}/repos"), &anmol, Value::Null).await[0].clone();

@@ -62,6 +62,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let shown = |n: usize| if n == 0 { String::new() } else { n.to_string() };
 
     let work = vec![
+        shell::NavItem::new(icon::HOUSE, "Home", sel(Tab::Home)),
         shell::NavItem::new(icon::TRAY, "Inbox", sel(Tab::Inbox))
             .count(shown(inbox.inbox))
             .badge(if inbox.waiting > 0 { inbox.inbox.max(inbox.waiting) } else { 0 }),
@@ -169,11 +170,12 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
         views::palette::open(app);
     }
     let destination = match clicked {
-        Some((0, 0)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
-        Some((0, 1)) => Some((Tab::MyTasks, None)),
-        Some((0, 2)) => Some((Tab::Todo, None)),
-        Some((0, 3)) => Some((Tab::AllTasks, None)),
-        Some((0, 4)) => Some((Tab::Projects, None)),
+        Some((0, 0)) => Some((Tab::Home, None)),
+        Some((0, 1)) => Some((Tab::Inbox, Some(views::inbox::View::Inbox))),
+        Some((0, 2)) => Some((Tab::MyTasks, None)),
+        Some((0, 3)) => Some((Tab::Todo, None)),
+        Some((0, 4)) => Some((Tab::AllTasks, None)),
+        Some((0, 5)) => Some((Tab::Projects, None)),
         Some((0, _)) => Some((Tab::Agents, None)),
         Some(_) | None => None,
     };

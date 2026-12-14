@@ -78,7 +78,7 @@ async fn tasks_carry_labels_set_on_create_and_replaced_by_details(pool: PgPool) 
     let infra = ok(&pool, "POST", "/api/user/labels", &anmol, json!({ "name": "infra", "colour": "blue" })).await;
 
     let t = ok(&pool, "POST", "/api/user/tasks", &anmol,
-        json!({ "title": "Retry sheet writes", "labelIds": [infra["id"], bug["id"]] })).await;
+        json!({ "priority": 2, "status": "open", "title": "Retry sheet writes", "labelIds": [infra["id"], bug["id"]] })).await;
     assert_eq!(names(&t["labels"]), ["bug", "infra"], "by name");
     assert_eq!(t["labels"][0]["colour"], "red");
     let id = t["id"].as_str().unwrap();
@@ -169,10 +169,10 @@ async fn files_upload_with_limits_and_dedupe(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(message(&v).contains(f["id"].as_str().unwrap()), "{v}");
 
-    // Types: images and PDFs only, and the bytes must be what they claim.
-    let (status, v) = send(&pool, "POST", &uri, &w.agent, upload("notes.txt", "text/plain", b"hello")).await;
+    // Unsupported types and mismatched bytes are rejected.
+    let (status, v) = send(&pool, "POST", &uri, &w.agent, upload("notes.html", "text/html", b"<p>hello</p>")).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert!(message(&v).contains("only PNG, JPEG, GIF and WebP images and PDFs"), "{v}");
+    assert!(message(&v).contains("only PNG, JPEG, GIF and WebP images, PDFs and Markdown or text files"), "{v}");
     let (status, v) = send(&pool, "POST", &uri, &w.agent, upload("fake.png", "image/png", b"<html></html>")).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert!(message(&v).contains("does not look like image/png"), "{v}");

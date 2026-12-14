@@ -29,7 +29,7 @@ ok "human token (read,write) and agent token 'hermes' (read,claim,propose)"
 step "1. human sets up the work"
 PID=$(api POST /api/user/projects "$HUMAN" '{"key":"rehearse","name":"Delegation Rehearsal"}' | jq_ 'd["data"]["entity"]["id"]')
 PH=$(api POST "/api/user/projects/$PID/phases" "$HUMAN" '{"name":"Build","position":1}'        | jq_ 'd["data"]["entity"]["id"]')
-T=$(api POST "/api/user/phases/$PH/tasks" "$HUMAN" '{"title":"migrate the report"}'            | jq_ 'd["data"]["entity"]["id"]')
+T=$(api POST "/api/user/phases/$PH/tasks" "$HUMAN" '{"priority":2,"status":"open","title":"migrate the report"}'            | jq_ 'd["data"]["entity"]["id"]')
 api POST "/api/user/tasks/$T/assign" "$HUMAN" '{"agentLabel":"hermes"}' >/dev/null
 ok "project, phase, task; task assigned to hermes"
 
@@ -80,7 +80,7 @@ STATUS=$(api GET "/api/user/tasks?phaseId=$PH" "$HUMAN" | jq_ 'd["data"][0]["sta
 ok "task is in_review"
 
 step "9. a lapsed lease frees the task"
-T2=$(api POST "/api/user/phases/$PH/tasks" "$HUMAN" '{"title":"second job"}' | jq_ 'd["data"]["entity"]["id"]')
+T2=$(api POST "/api/user/phases/$PH/tasks" "$HUMAN" '{"priority":2,"status":"open","title":"second job"}' | jq_ 'd["data"]["entity"]["id"]')
 api POST "/api/user/tasks/$T2/assign" "$HUMAN" '{"agentLabel":"hermes"}' >/dev/null
 api POST /api/user/work/claim "$AGENT" '{}' >/dev/null
 $PSQL -qc "UPDATE task SET claim_expires_at = now() - interval '1 minute' WHERE id = '$T2'"

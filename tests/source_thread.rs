@@ -342,7 +342,7 @@ async fn a_task_with_no_source_has_a_null_one(pool: PgPool) {
         "POST",
         "/api/user/tasks",
         &w.owner,
-        json!({ "title": "Tidy the README", "assigneeId": me }),
+        json!({ "priority": 2, "status": "open", "title": "Tidy the README", "assigneeId": me }),
     )
     .await;
     ok(

@@ -176,6 +176,12 @@ enum TaskAction {
     New {
         phase_id: String,
         title: String,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(0..=4))]
+        priority: i32,
+        #[arg(long, value_parser = ["open"])]
+        status: String,
+        #[arg(long, default_value = "")]
+        body: String,
     },
     Move {
         id: String,
@@ -527,9 +533,9 @@ async fn main() {
                 let suffix = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
                 client.get(&format!("/api/user/tasks{suffix}")).await
             }
-            TaskAction::New { phase_id, title } => {
+            TaskAction::New { phase_id, title, priority, status, body } => {
                 client.send(reqwest::Method::POST, &format!("/api/user/phases/{phase_id}/tasks"),
-                    json!({ "title": title })).await
+                    json!({ "title": title, "priority": priority, "status": status, "body": body })).await
             }
             TaskAction::Move { id, status } => {
                 client.send(reqwest::Method::PATCH, &format!("/api/user/tasks/{id}"),

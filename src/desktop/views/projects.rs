@@ -117,7 +117,7 @@ const COLS: [Col; 8] = [
 
 /// What the trailing controls on a draft-task row need: three menus, a Remove,
 /// and the gaps between them. The title input takes the rest.
-const TASK_CONTROLS_W: f32 = 420.0;
+const TASK_CONTROLS_W: f32 = 580.0;
 /// Below this the title input stops giving ground; the row wraps instead.
 const TASK_TITLE_MIN_W: f32 = 160.0;
 
@@ -188,7 +188,7 @@ impl Default for Draft {
 pub struct DraftTask {
     pub title: String,
     pub assignee: Option<String>,
-    pub priority: Option<String>,
+    fields: super::new_task::TaskFields,
 }
 
 impl Default for DraftTask {
@@ -196,7 +196,7 @@ impl Default for DraftTask {
         Self {
             title: String::new(),
             assignee: None,
-            priority: Some(DEFAULT_PRIORITY.to_owned()),
+            fields: Default::default(),
         }
     }
 }
@@ -213,7 +213,7 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     if net.data(CREATE_KEY).is_some() {
         net.invalidate(CREATE_KEY);
         net.refresh(PROJECTS_KEY);
-        net.refresh("home");
+        net.refresh_prefix("home");
         net.refresh(super::chrome::COUNTS);
         net.refresh_prefix("task:");
         // The form hands out tasks too, so an assignee's personal list is stale
@@ -296,7 +296,8 @@ pub fn ui(app: &mut App, ui: &mut egui::Ui) {
 
     let mut post: Option<Post> = None;
     if let Some(draft) = app.board.creating.as_mut() {
-        post = create_form(ui, draft, &people, &labels, creating, label_error.as_deref());
+        let me = net.data("__me").map(|m| str_at(m, "personId")).unwrap_or_default();
+        post = create_form(ui, draft, me, &people, &labels, creating, label_error.as_deref());
         ui.add_space(space::LG);
     }
 
@@ -793,6 +794,7 @@ fn age(p: &Value) -> String {
 fn create_form(
     ui: &mut egui::Ui,
     draft: &mut Draft,
+    me: &str,
     people: &[Value],
     labels: &[Value],
     busy: bool,
@@ -837,7 +839,7 @@ fn create_form(
         // A task goes to anyone here. The project has no roster of its own:
         // the people on it are the people holding its tasks.
         let assignable: Vec<(String, String)> = people.iter().map(person_option).collect();
-        tasks_section(ui, draft, &assignable);
+        tasks_section(ui, draft, me, &assignable);
         ui.add_space(space::LG);
 
         // A project with no title has nothing to be called and nothing to
@@ -853,7 +855,8 @@ fn create_form(
             ui.add_space(space::SM);
         }
         let url = draft.repo_url.trim();
-        let ready = !draft.title.trim().is_empty() && dates_ok && !busy && (url.is_empty() || repo_url_ok(url));
+        let tasks_ready = draft.tasks.iter().all(|t| t.title.trim().is_empty() || t.fields.ready());
+        let ready = tasks_ready && !draft.title.trim().is_empty() && dates_ok && !busy && (url.is_empty() || repo_url_ok(url));
         ui.horizontal(|ui| {
             if w::primary(ui, if busy { "Creating…" } else { "Create" }, ready).clicked() {
                 post = Some(Post::Project(project_body(draft)));
@@ -973,7 +976,7 @@ pub(super) fn invalid(ui: &mut egui::Ui, field: egui::Rect, why: &str) {
 /// The first tasks, one row each. Empty by default: a project that is only a
 /// name is still a legitimate thing to create, and pre-seeding a blank row
 /// makes the form look like it is demanding one.
-fn tasks_section(ui: &mut egui::Ui, draft: &mut Draft, assignable: &[(String, String)]) {
+fn tasks_section(ui: &mut egui::Ui, draft: &mut Draft, me: &str, assignable: &[(String, String)]) {
     w::heading(ui, "Tasks");
     ui.add_space(space::XS);
     w::caption(
@@ -983,17 +986,14 @@ fn tasks_section(ui: &mut egui::Ui, draft: &mut Draft, assignable: &[(String, St
     );
     ui.add_space(space::MD);
 
-    let priorities: Vec<(String, String)> =
-        PRIORITIES.iter().map(|(v, l)| ((*v).to_owned(), (*l).to_owned())).collect();
-
     let mut remove: Option<usize> = None;
     for (i, task) in draft.tasks.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
             let width = (ui.available_width() - TASK_CONTROLS_W).max(TASK_TITLE_MIN_W);
             row_input(ui, width, "e.g. Design the payment step…", &mut task.title);
             viz::select(ui, "Unassigned", assignable, &mut task.assignee);
-            viz::select(ui, "P2 Normal", &priorities, &mut task.priority);
+            task.fields.show(ui, task.assignee.as_deref(), me);
             if w::ghost(ui, "Remove").clicked() {
                 remove = Some(i);
             }
@@ -1037,11 +1037,8 @@ fn task_bodies(draft: &Draft) -> Vec<Value> {
                 "title": t.title.trim(),
                 "body": "",
                 "assigneeId": t.assignee,
-                "priority": t
-                    .priority
-                    .as_deref()
-                    .and_then(|p| p.parse::<i32>().ok())
-                    .unwrap_or(2),
+                "priority": t.fields.priority(),
+                "status": t.fields.status,
             })
         })
         .collect()

@@ -1,7 +1,7 @@
 ---
 name: airtribe-agent
 description: Work tasks your owner hands you in Airtribe Control Plane — check your inbox, start, report progress, ask, attach evidence, submit for review, and stop when told. Load on every inbox wake-up and whenever you touch a handed-off task.
-version: 1.12.0
+version: 1.13.0
 author: Airtribe Control Plane
 license: MIT
 metadata:
@@ -72,6 +72,20 @@ use whichever your environment has.
 
 Error messages are written for you: read them and correct course; don't retry
 the same call unchanged.
+
+## Reading and reporting a Loop task
+
+- Start from `task_context`. Check the task ID, project, owner, body, brief,
+  priority (P0 urgent through P4 someday), status, blockers, links and recent
+  instructions. Work on that ID throughout. A handoff never needs a duplicate.
+- Turn the requested outcome into verifiable acceptance criteria. In your
+  plan name the affected repository, constraints and checks you will run.
+- Use `task_update` for milestones. Say what changed and what remains. When
+  blocked, name the dependency and what would unblock you. Keep questions or
+  private details in `task_ask`.
+- Attach the actual PR URL as a `pr` artifact. Report which checks passed,
+  failed or could not run and why. Distinguish local validation, CI and
+  deployment. An open PR alone is not proof that a change shipped.
 
 ## The loop — every time you wake
 

@@ -871,10 +871,11 @@ fn the_toolbar_keeps_the_actions_and_takes_the_title_once_it_scrolls_away() {
     let title = "Rate leads by role bucket";
     let bar = p
         .harness
-        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Team"))
+        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Home"))
         .map(|n| n.rect())
+        .filter(|r| r.left() > 160.0)
         .min_by(|a, b| a.top().total_cmp(&b.top()))
-        .expect("the Team crumb");
+        .expect("the Home crumb");
     let in_bar = |p: &Page<'_>| {
         p.harness.query_all_by_label(title).any(|n| {
             let y = n.rect().center().y;

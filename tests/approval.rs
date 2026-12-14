@@ -172,3 +172,21 @@ async fn a_failed_replay_leaves_the_proposal_pending(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(change_state(&pool, change_id).await, "pending");
 }
+
+#[sqlx::test]
+async fn approved_project_keeps_initial_task_fields(pool: PgPool) {
+    let proposer = token(&pool, "hermes", &["read", "propose"]).await;
+    let approver = token(&pool, "anmol", &["read", "write"]).await;
+    let (_, response) = call(&pool, req("POST", "/api/user/projects", &proposer,
+        serde_json::json!({
+            "key": "loop", "name": "Loop",
+            "tasks": [{"title": "Check analytics", "priority": 3, "status": "open"}]
+        }))).await;
+    let id = response["data"]["changeId"].as_str().unwrap();
+    let (status, _) = call(&pool, req("POST", &format!("/api/user/changes/{id}/approve"),
+        &approver, serde_json::json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let task: (String, i32) = sqlx::query_as("SELECT status, priority FROM task WHERE title = 'Check analytics'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(task, ("open".into(), 3));
+}

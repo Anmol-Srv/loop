@@ -167,7 +167,16 @@ async fn replay(state: &AppState, actor: &Actor, change: &ChangeRow) -> AppResul
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).filter_map(|s| s.parse().ok()).collect())
                 .unwrap_or_default(),
-            Vec::new(),
+            p.get("tasks").and_then(Value::as_array).into_iter().flatten().cloned()
+                .map(|mut task| {
+                    // Legacy project drafts predate the initial status selector.
+                    if let Some(fields) = task.as_object_mut() {
+                        fields.entry("status").or_insert_with(|| Value::from("open"));
+                    }
+                    serde_json::from_value(task)
+                        .map_err(|e| AppError::Internal(format!("project task unreadable: {e}")))
+                })
+                .collect::<AppResult<Vec<_>>>()?,
             p.get("repo_url").and_then(Value::as_str).map(str::to_owned),
         )
         .await?
@@ -213,6 +222,8 @@ async fn replay(state: &AppState, actor: &Actor, change: &ChangeRow) -> AppResul
             str_at("title")?,
             str_at("body")?,
             i32_at("priority")?,
+            // Proposals queued before status became required always started open.
+            p.get("status").and_then(Value::as_str).unwrap_or("open").to_owned(),
         )
         .await?
         {

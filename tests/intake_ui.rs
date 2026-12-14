@@ -530,6 +530,7 @@ fn an_empty_inbox_says_what_lands_there() {
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
     assert!(p.has("Nothing waits on you."));
+    assert!(!p.has_part("Team:") && !p.has("Task activity"));
     assert!(p.has_part("Filings, agent questions, plans"));
 }
 
@@ -859,7 +860,7 @@ fn a_failed_inbox_load_offers_retry_and_retry_fetches_again() {
 }
 
 #[test]
-fn the_team_sits_pinned_atop_the_inbox_with_what_autopilot_did() {
+fn inbox_navigation_stays_on_tasks_and_analytics_live_on_home() {
     let mut f = inbox_fixtures(true);
     for (key, mut value) in home_fixtures().into_iter().filter(|(k, _)| k.starts_with("home")) {
         if key == "home" {
@@ -869,11 +870,12 @@ fn the_team_sits_pinned_atop_the_inbox_with_what_autopilot_did() {
     }
     let app = RefCell::new(None);
     let mut p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
-    p.harness.get_by_label_contains("Autopilot handled 3 in the last day").click();
+    assert!(!p.has_part("Team:"));
+    p.harness.key_press(egui::Key::K);
     p.steps(3);
+    assert!(p.has("Accept"), "K stays on the first filing");
+    assert!(!p.has("Task activity"));
+    p.button("Home");
+    assert!(tab(&p) == Tab::Home);
     assert!(p.has("Autopilot, last 24 hours: 2 plans approved, 1 task shipped"));
-    assert!(tab(&p) == Tab::Inbox && p.open().1.is_none(), "the summary opens beside the list");
-    p.harness.key_press(egui::Key::J);
-    p.steps(2);
-    assert!(p.has("Accept"), "J steps down to the first filing");
 }
