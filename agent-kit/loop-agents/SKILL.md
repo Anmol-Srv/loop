@@ -1,7 +1,7 @@
 ---
 name: loop-agents
 description: Use Loop (Airtribe Control Plane) and build agents for it — read and create projects and tasks as a person, mint an agent, wire it to Loop the way Airtribe's own agents are (worker that takes hand-offs, intake that files tasks from a source), and keep it awake with a launchd watcher. Load when asked to use Loop, add work to the dashboard, or build, connect or debug a Loop agent.
-version: 1.0.0
+version: 1.1.0
 author: Airtribe Control Plane
 license: MIT
 ---
@@ -49,9 +49,9 @@ CERTIFICATE_VERIFY_FAILED.
 | Who's on the team (assignee ids) | `GET /api/user/people` |
 | Projects with done/total | `GET /api/user/projects` |
 | A project and its phases | `GET /api/user/projects/{id}`, `GET …/{id}/flow` |
-| Make a project **with its tasks** in one call | `POST /api/user/projects {name, description, priority?, startDate?, targetDate?, tasks:[{title, body?, assigneeId?, priority?, category?}]}` |
-| Add a task to a project | `POST /api/user/projects/{id}/tasks {title, body?, assigneeId?, priority?}` |
-| Standalone task (or into `projectId`) | `POST /api/user/tasks {title, body?, assigneeId?, priority?, projectId?}` |
+| Make a project **with its tasks** in one call | `POST /api/user/projects {name, description, priority?, startDate?, targetDate?, tasks:[{title, priority, status, body?, assigneeId?, category?}]}` |
+| Add a task to a project | `POST /api/user/projects/{id}/tasks {title, priority, status, body?, assigneeId?}` |
+| Standalone task (or into `projectId`) | `POST /api/user/tasks {title, priority, status, body?, assigneeId?, projectId?}` |
 | Search tasks | `GET /api/user/tasks?projectId=&status=&assigneeEmail=` |
 | Move a task | `PATCH /api/user/tasks/{id} {status, expectedStatus?}` |
 | Edit title/body/priority/assignee | `PATCH /api/user/tasks/{id}/details {title?, body?, priority?, assigneeId?}` |
@@ -63,18 +63,42 @@ CERTIFICATE_VERIFY_FAILED.
 | Take it back from the agent | `POST /api/user/tasks/{id}/takeback` |
 | Answer / instruct the agent | `POST …/{id}/answer {body}`, `POST …/{id}/instruct {body}` |
 
-Rules when changing the dashboard for someone:
+### Track work from request to review
 
-- **Propose first.** Show the projects, tasks and assignees you plan to create
-  as a table, and create them only after the person says go. Writes are
-  visible to the whole team.
-- Check every assignee against `GET /api/user/people` before writing anything.
-  A task has exactly one assignee. If work is shared, assign it to one person
-  and name the other in the body.
-- Priority runs from 0 to 4, and 2 is the default. Each task needs a title. A
-  project needs a name.
-- After you create things, list them back (`GET /api/user/projects`) and
-  report the counts.
+1. Check `GET /api/user/me` and search the project and assignee for the same
+   outcome. Read the body and existing notes. Reuse a matching task. If the
+   user has already authorized creating missing tasks, proceed. Otherwise
+   propose the tasks and owners before writing.
+2. Resolve the project and one assignee by ID. Use the signed-in person's
+   `personId` for “assign to me”. Give the task an action and a specific
+   outcome. In the body include the problem, affected surface or repository,
+   acceptance criteria and any constraints. Link the source when available.
+3. Every task, including each task in a new project, needs explicit
+   `priority` and `status`. Use P0 urgent, P1 high, P2 normal, P3 low or
+   P4 someday. Send the number. Preserve an existing priority unless the
+   request changes urgency. Start unassigned or teammate work as `open`.
+   Your own tasks may start `in_progress` if work has begun or `blocked`
+   with the dependency explained in the body. Intake has its own triage API.
+4. Read the task back and check project, assignee, status and priority.
+   Keep its ID. On a timeout, search again before retrying creation.
+5. When work changes, update the same task. Use `expectedStatus` when moving
+   it and re-read on a conflict. Record a blocker with who can resolve it.
+   Attach the actual PR with `acp link task <id> --kind pr --url <url>`.
+   Add a note with the checks run, results and remaining risks. An open PR
+   does not mean a release has shipped.
+
+Example body for `POST /api/user/tasks` (replace the IDs):
+
+```json
+{
+  "title": "Show task priority in My work",
+  "body": "Normal priorities appear blank. Display P0 through P4 on every row and verify narrow layouts.",
+  "projectId": "<project-id>",
+  "assigneeId": "<person-id>",
+  "priority": 2,
+  "status": "open"
+}
+```
 
 The `acp` CLI (`acp login`, `acp project`, `acp task`, `acp agent connect`)
 does the same jobs if it is installed.

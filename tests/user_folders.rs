@@ -127,7 +127,7 @@ async fn folders_are_private_and_the_first_is_the_default(pool: PgPool) {
 async fn task_context_resolves_the_owners_folder(pool: PgPool) {
     let (anmol, _) = person(&pool, "anmol@airtribe.live", "member").await;
 
-    let task = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "Fix the sync job" })).await;
+    let task = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "Fix the sync job" })).await;
     let task_id = task["id"].as_str().unwrap().to_owned();
     ok(&pool, "POST", &format!("/api/user/tasks/{task_id}/assign"), &anmol, json!({ "personEmail": "anmol@airtribe.live" })).await;
 

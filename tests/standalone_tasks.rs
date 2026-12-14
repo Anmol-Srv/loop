@@ -73,7 +73,7 @@ async fn a_task_with_no_project_is_standalone_and_listed_everywhere(pool: PgPool
 
     let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({
         "title": "  Rotate the Razorpay key  ", "body": "Before Friday", "assigneeId": anmol_id,
-        "priority": 1, "category": "chore"
+        "priority": 1, "status": "open", "category": "chore"
     })).await;
     let id = t["id"].as_str().unwrap().to_owned();
     assert_eq!(t["title"], "Rotate the Razorpay key");
@@ -91,7 +91,7 @@ async fn a_task_with_no_project_is_standalone_and_listed_everywhere(pool: PgPool
 
     assert_eq!(ids(&ok(&pool, "GET", "/api/user/tasks", &dhaval, Value::Null).await), [id.as_str()]);
     assert_eq!(ids(&ok(&pool, "GET", "/api/user/tasks/mine", &anmol, Value::Null).await), [id.as_str()]);
-    assert_eq!(ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &dhaval, Value::Null).await["canArchive"], false);
+    assert_eq!(ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &dhaval, Value::Null).await["canArchive"], true);
     let home = ok(&pool, "GET", "/api/user/home", &anmol, Value::Null).await;
     assert_eq!(ids(&home["myTasks"]), [id.as_str()]);
     assert_eq!(home["team"].as_array().unwrap().iter().find(|p| p["email"] == "anmol@airtribe.live").unwrap()["open"], 1);
@@ -99,9 +99,9 @@ async fn a_task_with_no_project_is_standalone_and_listed_everywhere(pool: PgPool
     assert_eq!(counts["myOpen"], 1);
 
     // Bad values say what is wrong.
-    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": " " })).await;
+    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": " " })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
-    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "x", "category": "idea" })).await;
+    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "x", "category": "idea" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(message(&v).contains("category"), "{v}");
 }
@@ -110,17 +110,17 @@ async fn a_task_with_no_project_is_standalone_and_listed_everywhere(pool: PgPool
 async fn created_into_a_project_it_lands_in_the_first_phase(pool: PgPool) {
     let (anmol, _) = person(&pool, "anmol@airtribe.live", "member").await;
     let p = project(&pool, &anmol, "Checkout").await;
-    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "Saved cards", "projectId": p })).await;
+    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "Saved cards", "projectId": p })).await;
     assert_eq!(t["projectId"], json!(p));
     assert_eq!(t["projectName"], "Checkout");
     assert_eq!(t["phaseName"], "Work");
     assert!(t["assigneePersonId"].is_null(), "no assignee unless asked");
 
-    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "x", "projectId": Uuid::new_v4() })).await;
+    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "x", "projectId": Uuid::new_v4() })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(message(&v), "That project does not exist.");
     ok(&pool, "POST", &format!("/api/user/projects/{p}/archive"), &anmol, json!({})).await;
-    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "x", "projectId": p })).await;
+    let (status, v) = send(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "x", "projectId": p })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(message(&v).contains("archived"), "{v}");
 }
@@ -131,16 +131,12 @@ async fn it_moves_into_a_project_and_out_again(pool: PgPool) {
     let (dhaval, _) = person(&pool, "dhaval@airtribe.live", "member").await;
     let (root, _) = person(&pool, "root@airtribe.live", "admin").await;
     let p = project(&pool, &dhaval, "Checkout").await;
-    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "Saved cards" })).await;
+    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "Saved cards" })).await;
     let id = t["id"].as_str().unwrap();
     let details = format!("/api/user/tasks/{id}/details");
 
-    // Only who may manage it moves it.
-    let (status, v) = send(&pool, "PATCH", &details, &dhaval, json!({ "projectId": p })).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
-    assert!(message(&v).contains("Anmol"), "{v}");
-
-    ok(&pool, "PATCH", &details, &anmol, json!({ "projectId": p })).await;
+    // Moving between projects is available to teammates.
+    ok(&pool, "PATCH", &details, &dhaval, json!({ "projectId": p })).await;
     let row = ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &anmol, Value::Null).await;
     assert_eq!((row["projectName"].as_str(), row["phaseName"].as_str()), (Some("Checkout"), Some("Work")));
     assert_eq!(ids(&ok(&pool, "GET", &format!("/api/user/tasks?projectId={p}"), &anmol, Value::Null).await), [id]);
@@ -153,7 +149,7 @@ async fn it_moves_into_a_project_and_out_again(pool: PgPool) {
     let row = ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &anmol, Value::Null).await;
     assert!(row["projectId"].is_null() && row["phaseName"].is_null(), "{row}");
     assert!(ids(&ok(&pool, "GET", &format!("/api/user/tasks?projectId={p}"), &anmol, Value::Null).await).is_empty());
-    assert_eq!(ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &dhaval, Value::Null).await["canArchive"], false);
+    assert_eq!(ok(&pool, "GET", &format!("/api/user/tasks/{id}"), &dhaval, Value::Null).await["canArchive"], true);
 
     // Other edits leave where it is alone.
     ok(&pool, "PATCH", &details, &anmol, json!({ "projectId": p })).await;
@@ -176,10 +172,10 @@ async fn it_archives_on_its_own_flag_and_outlives_a_project_delete(pool: PgPool)
     let (anmol, _) = person(&pool, "anmol@airtribe.live", "member").await;
     let (dhaval, _) = person(&pool, "dhaval@airtribe.live", "member").await;
     let (root, _) = person(&pool, "root@airtribe.live", "admin").await;
-    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "Standalone" })).await;
+    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "Standalone" })).await;
     let id = t["id"].as_str().unwrap().to_owned();
     let p = project(&pool, &anmol, "Checkout").await;
-    ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "In project", "projectId": p })).await;
+    ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "In project", "projectId": p })).await;
 
     // Archiving and deleting a project leaves a standalone task alone.
     ok(&pool, "POST", &format!("/api/user/projects/{p}/archive"), &anmol, json!({})).await;
@@ -187,9 +183,7 @@ async fn it_archives_on_its_own_flag_and_outlives_a_project_delete(pool: PgPool)
     ok(&pool, "DELETE", &format!("/api/user/projects/{p}"), &anmol, Value::Null).await;
     assert_eq!(ids(&ok(&pool, "GET", "/api/user/tasks", &anmol, Value::Null).await), [id.as_str()]);
 
-    let (status, _) = send(&pool, "POST", &format!("/api/user/tasks/{id}/archive"), &dhaval, json!({})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let row = ok(&pool, "POST", &format!("/api/user/tasks/{id}/archive"), &anmol, json!({})).await;
+    let row = ok(&pool, "POST", &format!("/api/user/tasks/{id}/archive"), &dhaval, json!({})).await;
     assert!(row["archivedAt"].is_string() && row["projectArchivedAt"].is_null());
     assert!(ids(&ok(&pool, "GET", "/api/user/tasks", &anmol, Value::Null).await).is_empty());
     assert_eq!(ids(&ok(&pool, "GET", "/api/user/tasks?archived=true", &anmol, Value::Null).await), [id.as_str()]);
@@ -206,7 +200,7 @@ async fn an_agent_works_a_standalone_task(pool: PgPool) {
     let minted = ok(&pool, "POST", "/api/user/agents", &anmol, json!({ "handle": "hermes", "runtime": "hermes" })).await;
     let agent_id = minted["agent"]["id"].as_str().unwrap().to_owned();
     let agent = minted["token"].as_str().unwrap().to_owned();
-    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "title": "Rotate the key", "assigneeId": me })).await;
+    let t = ok(&pool, "POST", "/api/user/tasks", &anmol, json!({ "priority": 2, "status": "open", "title": "Rotate the key", "assigneeId": me })).await;
     let id = t["id"].as_str().unwrap();
 
     ok(&pool, "POST", &format!("/api/user/tasks/{id}/handoff"), &anmol, json!({ "agentId": agent_id })).await;
@@ -255,10 +249,33 @@ async fn mcp_task_create_takes_a_project_or_none(pool: PgPool) {
             serde_json::from_str::<Value>(&text).unwrap()
         }
     };
-    let alone = call(json!({ "title": "standalone" })).await;
+    let alone = call(json!({ "priority": 2, "status": "open", "title": "standalone" })).await;
     assert!(alone["entity"]["phaseId"].is_null(), "{alone}");
-    let inside = call(json!({ "title": "in project", "projectId": p })).await;
+    let inside = call(json!({ "priority": 2, "status": "open", "title": "in project", "projectId": p })).await;
     let phase: Uuid = sqlx::query_scalar("SELECT id FROM phase WHERE project_id = $1::uuid")
         .bind(&p).fetch_one(&pool).await.unwrap();
     assert_eq!(inside["entity"]["phaseId"], json!(phase));
+}
+
+#[sqlx::test]
+async fn creation_requires_explicit_fields_and_respects_the_assignee(pool: PgPool) {
+    let (token, me) = person(&pool, "owner@airtribe.live", "member").await;
+    let (_, other) = person(&pool, "other@airtribe.live", "member").await;
+    for body in [
+        json!({"title":"Missing status","priority":2}),
+        json!({"title":"Missing priority","status":"open"}),
+        json!({"title":"Bad priority","priority":5,"status":"open"}),
+        json!({"title":"Skip review","priority":0,"status":"shipped","assigneeId":me}),
+        json!({"title":"Not mine","priority":1,"status":"blocked","assigneeId":other}),
+    ] {
+        let (status, _) = send(&pool, "POST", "/api/user/tasks", &token, body).await;
+        assert!(matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    for status in ["in_progress", "blocked"] {
+        let task = ok(&pool, "POST", "/api/user/tasks", &token,
+            json!({"title":"Mine","priority":4,"status":status,"assigneeId":me})).await;
+        assert_eq!(task["status"], status);
+        assert_eq!(task["priority"], 4);
+        assert!(task["doneAt"].is_null());
+    }
 }

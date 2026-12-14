@@ -26,7 +26,7 @@ use super::bulk::{self, Do, Kit, Sel};
 use super::menus::{project_items, task_items, Pick, Viewer};
 use super::projects::{
     health, label_badge, label_picker, owned, parse_date, relative_day, Health,
-    DEFAULT_PRIORITY, LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROJECTS_KEY, PROJECT_STATUSES, PROSE_W,
+    LABELS_KEY, PEOPLE_KEY, PRIORITIES, PROJECTS_KEY, PROJECT_STATUSES, PROSE_W,
 };
 use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
@@ -80,7 +80,7 @@ pub struct TaskDraft {
     pub title: String,
     pub body: String,
     pub assignee: Option<String>,
-    pub priority: Option<String>,
+    fields: super::new_task::TaskFields,
 }
 
 impl Default for TaskDraft {
@@ -89,7 +89,7 @@ impl Default for TaskDraft {
             title: String::new(),
             body: String::new(),
             assignee: None,
-            priority: Some(DEFAULT_PRIORITY.to_owned()),
+            fields: Default::default(),
         }
     }
 }
@@ -477,7 +477,7 @@ fn project(app: &mut App, ui: &mut egui::Ui, project_id: &str) {
             }
 
             if let Some(draft) = app.board.adding.as_mut() {
-                add_outcome = add_form(ui, draft, &members, posting, add_error.as_deref());
+                add_outcome = add_form(ui, draft, &viewer.me, &members, posting, add_error.as_deref());
                 ui.add_space(space::LG);
             }
 
@@ -1557,6 +1557,7 @@ enum Form {
 fn add_form(
     ui: &mut egui::Ui,
     draft: &mut TaskDraft,
+    me: &str,
     members: &[(String, String)],
     busy: bool,
     error: Option<&str>,
@@ -1580,12 +1581,10 @@ fn add_form(
         );
         ui.add_space(space::MD);
 
-        let priorities: Vec<(String, String)> =
-            PRIORITIES.iter().map(|(v, l)| ((*v).to_owned(), (*l).to_owned())).collect();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::SM;
             viz::select(ui, "Unassigned", members, &mut draft.assignee);
-            viz::select(ui, "P2 Normal", &priorities, &mut draft.priority);
+            draft.fields.show(ui, draft.assignee.as_deref(), me);
         });
         ui.add_space(space::LG);
 
@@ -1597,18 +1596,15 @@ fn add_form(
         }
 
         // An untitled task has nothing to be listed as, so Add stays off.
-        let ready = !draft.title.trim().is_empty() && !busy;
+        let ready = !draft.title.trim().is_empty() && draft.fields.ready() && !busy;
         ui.horizontal(|ui| {
             if w::primary(ui, if busy { "Adding…" } else { "Add" }, ready).clicked() {
                 out = Some(Form::Submit(serde_json::json!({
                     "title": draft.title.trim(),
                     "body": draft.body.trim(),
                     "assigneeId": draft.assignee,
-                    "priority": draft
-                        .priority
-                        .as_deref()
-                        .and_then(|p| p.parse::<i32>().ok())
-                        .unwrap_or(2),
+                    "priority": draft.fields.priority(),
+                    "status": draft.fields.status,
                 })));
             }
             ui.add_space(space::XS);

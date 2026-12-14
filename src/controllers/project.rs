@@ -18,16 +18,12 @@ pub struct NewTask {
     pub body: String,
     #[serde(default)]
     pub assignee_id: Option<Uuid>,
-    #[serde(default = "default_priority")]
     pub priority: i32,
+    pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub label_ids: Vec<Uuid>,
-}
-
-fn default_priority() -> i32 {
-    2
 }
 
 /// The phase every project is born with. Phases are how the schema groups
@@ -107,7 +103,7 @@ pub async fn create(
         return Err(AppError::BadRequest("a name is required".into()));
     }
     for t in &tasks {
-        check_task(t)?;
+        check_task(t, actor)?;
     }
 
     // A caller that names its own key means it (the CLI, a replayed proposal);
@@ -231,7 +227,7 @@ pub async fn add_task(
     project_id: Option<Uuid>,
     task: NewTask,
 ) -> AppResult<Task> {
-    check_task(&task)?;
+    check_task(&task, actor)?;
     let mut tx = state.db.begin().await?;
     let phase_id = match project_id {
         Some(p) => Some(super::task::destination(&mut tx, p, "").await?),
@@ -242,7 +238,14 @@ pub async fn add_task(
     Ok(created)
 }
 
-fn check_task(t: &NewTask) -> AppResult<()> {
+fn check_task(t: &NewTask, actor: &Actor) -> AppResult<()> {
+    match t.status.as_str() {
+        "open" => {}
+        "in_progress" | "blocked" if actor.person_id.is_some() && actor.person_id == t.assignee_id => {}
+        _ => return Err(AppError::BadRequest(
+            "Start a task as open. Only your own tasks can start in progress or blocked.".into(),
+        )),
+    }
     if t.title.trim().is_empty() {
         return Err(AppError::BadRequest("every task needs a title".into()));
     }
@@ -267,9 +270,9 @@ async fn insert_task(
 ) -> AppResult<Task> {
     let task: Task = sqlx::query_as(&format!(
         "INSERT INTO task (phase_id, title, body, priority,
-                           assignee_kind, assignee_person_id, created_by, category)
+                           assignee_kind, assignee_person_id, created_by, category, status)
          VALUES ($1, $2, $3, $4,
-                 CASE WHEN $5::uuid IS NULL THEN NULL ELSE 'human' END, $5, $6, $7)
+                 CASE WHEN $5::uuid IS NULL THEN NULL ELSE 'human' END, $5, $6, $7, $8)
          RETURNING {TASK_COLUMNS}"
     ))
     .bind(phase_id)
@@ -279,6 +282,7 @@ async fn insert_task(
     .bind(t.assignee_id)
     .bind(actor.person_id)
     .bind(&t.category)
+    .bind(&t.status)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| match &e {

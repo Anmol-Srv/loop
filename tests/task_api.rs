@@ -43,7 +43,7 @@ async fn tasks_are_created_and_filtered_by_status(pool: PgPool) {
     for title in ["wire auth", "write docs"] {
         let response = acp_server::app::app(state.clone())
             .oneshot(req("POST", &format!("/api/user/phases/{phase_id}/tasks"), &token,
-                Some(serde_json::json!({ "title": title }))))
+                Some(serde_json::json!({ "priority": 2, "status": "open", "title": title }))))
             .await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -70,7 +70,7 @@ async fn a_task_can_be_assigned_to_a_person_and_to_an_agent(pool: PgPool) {
 
     let response = acp_server::app::app(state.clone())
         .oneshot(req("POST", &format!("/api/user/phases/{phase_id}/tasks"), &token,
-            Some(serde_json::json!({ "title": "migrate report" })))).await.unwrap();
+            Some(serde_json::json!({ "priority": 2, "status": "open", "title": "migrate report" })))).await.unwrap();
     let task_id = json_of(response).await["data"]["entity"]["id"].as_str().unwrap().to_string();
 
     let response = acp_server::app::app(state.clone())
@@ -100,7 +100,7 @@ async fn assigning_to_an_unknown_person_fails_and_records_nothing(pool: PgPool) 
 
     let response = acp_server::app::app(state.clone())
         .oneshot(req("POST", &format!("/api/user/phases/{phase_id}/tasks"), &token,
-            Some(serde_json::json!({ "title": "x" })))).await.unwrap();
+            Some(serde_json::json!({ "priority": 2, "status": "open", "title": "x" })))).await.unwrap();
     let task_id = json_of(response).await["data"]["entity"]["id"].as_str().unwrap().to_string();
 
     let before: i64 = sqlx::query_scalar("SELECT count(*) FROM change").fetch_one(&pool).await.unwrap();
@@ -121,7 +121,7 @@ async fn an_invalid_task_status_is_rejected(pool: PgPool) {
 
     let response = acp_server::app::app(state.clone())
         .oneshot(req("POST", &format!("/api/user/phases/{phase_id}/tasks"), &token,
-            Some(serde_json::json!({ "title": "x" })))).await.unwrap();
+            Some(serde_json::json!({ "priority": 2, "status": "open", "title": "x" })))).await.unwrap();
     let task_id = json_of(response).await["data"]["entity"]["id"].as_str().unwrap().to_string();
 
     let response = acp_server::app::app(state)

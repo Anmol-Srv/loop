@@ -117,7 +117,7 @@ acp project ls
 acp phase new <project-id> "P2 MCP" --position 2
 acp phase ls <project-id>
 
-acp task new <phase-id> "wire MCP auth"
+acp task new <phase-id> "wire MCP auth" --priority 2 --status open --body "Verify read-only tokens cannot write."
 acp task ls --phase <phase-id> --status open
 acp task move <task-id> in_review
 acp task assign <task-id> --to you@airtribe.live

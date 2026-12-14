@@ -173,7 +173,7 @@ pub fn columns(ui: &mut Ui, values: &[f32], labels: &[&str], tint: Color32) {
     if values.is_empty() {
         return;
     }
-    let height = 44.0;
+    let height = 88.0;
     let peak = values.iter().cloned().fold(1.0_f32, f32::max);
     let gap = 5.0;
     let n = values.len() as f32;
@@ -182,8 +182,15 @@ pub fn columns(ui: &mut Ui, values: &[f32], labels: &[&str], tint: Color32) {
     let w = (rect.width() - gap * (n - 1.0)) / n;
     let p = ui.painter();
     for (i, v) in values.iter().enumerate() {
-        let h = (v / peak * height).max(2.0);
+        let h = v / peak * (height - 16.0);
         let x = rect.left() + i as f32 * (w + gap);
+        p.text(
+            egui::pos2(x + w / 2.0, rect.bottom() - h - 2.0),
+            egui::Align2::CENTER_BOTTOM,
+            v.to_string(),
+            egui::FontId::proportional(text::CAPTION),
+            colour::TEXT_2(),
+        );
         p.rect_filled(
             egui::Rect::from_min_size(egui::pos2(x, rect.bottom() - h), Vec2::new(w, h)),
             2.0,
@@ -269,7 +276,13 @@ pub fn row(ui: &mut Ui, id: egui::Id, cards: &mut [&mut dyn FnMut(&mut Ui, f32) 
     // Wrap rather than squeeze. Below the threshold a quarter of the page is
     // narrower than the donut and its legend, and the figures start clipping
     // — a card that cannot show its own legend is worse than a shorter row.
-    let per_row = if ui.available_width() >= CARDS_FOUR_AT { cards.len() } else { 2 };
+    let per_row = if ui.available_width() >= CARDS_FOUR_AT {
+        cards.len()
+    } else if ui.available_width() >= CARDS_FOUR_AT / 2.0 {
+        2
+    } else {
+        1
+    };
 
     let rows = cards.len().div_ceil(per_row);
     for (r, chunk) in cards.chunks_mut(per_row).enumerate() {

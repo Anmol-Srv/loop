@@ -7,7 +7,7 @@ api() { curl -s -X "$1" "localhost:8080$2" -H "authorization: Bearer $3" -H 'con
 
 PID=$(api POST /api/user/projects "$H" '{"key":"p2","name":"P2 Check"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["entity"]["id"])')
 PH=$(api POST "/api/user/projects/$PID/phases" "$H" '{"name":"Build","position":1}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["entity"]["id"])')
-T=$(api POST "/api/user/phases/$PH/tasks" "$H" '{"title":"migrate report"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["entity"]["id"])')
+T=$(api POST "/api/user/phases/$PH/tasks" "$H" '{"priority":2,"status":"open","title":"migrate report"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["entity"]["id"])')
 
 echo "1. agent sees only its scoped tools"
 export ACP_TOKEN=$A
@@ -39,7 +39,7 @@ echo "    task status after approval: $STATUS"
 
 echo "5. create-proposal target_id repoints to the real row"
 export ACP_TOKEN=$A
-echo "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"task_create\",\"arguments\":{\"phaseId\":\"$PH\",\"title\":\"from agent\"}}}" \
+echo "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"task_create\",\"arguments\":{\"phaseId\":\"$PH\",\"priority\":2,\"status\":\"open\",\"title\":\"from agent\"}}}" \
   | ./target/debug/acp-mcp > /dev/null
 CID2=$(api GET /api/user/changes/pending "$H" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"][0]["id"])')
 api POST "/api/user/changes/$CID2/approve" "$H" > /dev/null

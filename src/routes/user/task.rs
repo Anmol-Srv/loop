@@ -13,18 +13,14 @@ use crate::models::change::Outcome;
 use crate::models::task::{Task, TaskFilter, TaskRow};
 use crate::response::ApiResponse;
 
-fn default_priority() -> i32 {
-    2
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskBody {
     pub title: String,
     #[serde(default)]
     pub body: String,
-    #[serde(default = "default_priority")]
     pub priority: i32,
+    pub status: String,
 }
 
 /// A task made on its own: standalone, or with `projectId` into that
@@ -149,7 +145,7 @@ async fn create(
 ) -> AppResult<ApiResponse<Outcome<Task>>> {
     caller.can_mutate()?;
     let task = controllers::task::create(
-        &state, &caller.actor, Some(phase_id), None, body.title, body.body, body.priority,
+        &state, &caller.actor, Some(phase_id), None, body.title, body.body, body.priority, body.status,
     )
     .await?;
     Ok(ApiResponse::ok(task))

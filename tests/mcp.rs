@@ -98,7 +98,7 @@ async fn task_search_returns_tasks_as_text_content(pool: PgPool) {
     let state = acp_server::db::AppState { db: pool };
 
     send(&state, &token, "tools/call", json!({
-        "name": "task_create", "arguments": { "phaseId": phase_id, "title": "wire mcp" }
+        "name": "task_create", "arguments": { "phaseId": phase_id, "priority": 2, "status": "open", "title": "wire mcp" }
     })).await;
 
     let tasks = content(&send(&state, &token, "tools/call", json!({
@@ -114,7 +114,7 @@ async fn propose_scoped_task_create_creates_nothing(pool: PgPool) {
     let state = acp_server::db::AppState { db: pool.clone() };
 
     let result = content(&send(&state, &token, "tools/call", json!({
-        "name": "task_create", "arguments": { "phaseId": phase_id, "title": "do not create me" }
+        "name": "task_create", "arguments": { "phaseId": phase_id, "priority": 2, "status": "open", "title": "do not create me" }
     })).await);
 
     assert_eq!(result["status"], "proposed");
@@ -134,7 +134,7 @@ async fn write_scoped_task_create_creates_the_task(pool: PgPool) {
     let state = acp_server::db::AppState { db: pool.clone() };
 
     let result = content(&send(&state, &token, "tools/call", json!({
-        "name": "task_create", "arguments": { "phaseId": phase_id, "title": "create me", "priority": 1 }
+        "name": "task_create", "arguments": { "phaseId": phase_id, "status": "open", "title": "create me", "priority": 1 }
     })).await);
 
     assert_eq!(result["status"], "applied");
@@ -154,7 +154,7 @@ async fn unknown_tools_and_methods_are_rejected(pool: PgPool) {
 
     // A tool hidden by scope is unknown, not merely refused.
     let body = send(&state, &token, "tools/call", json!({
-        "name": "task_create", "arguments": { "phaseId": Uuid::new_v4(), "title": "x" }
+        "name": "task_create", "arguments": { "phaseId": Uuid::new_v4(), "priority": 2, "status": "open", "title": "x" }
     })).await;
     assert_eq!(body["error"]["code"], -32602);
 
@@ -202,4 +202,24 @@ async fn a_request_without_a_token_is_unauthorized(pool: PgPool) {
         .oneshot(rpc(None, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })))
         .await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn task_create_requires_valid_fields_before_proposing(pool: PgPool) {
+    let token = mint(&pool, &["read", "propose"]).await;
+    let state = acp_server::db::AppState { db: pool.clone() };
+    for args in [
+        json!({"title":"no priority","status":"open"}),
+        json!({"title":"no status","priority":2}),
+        json!({"title":"overflow","priority":4294967296_i64,"status":"open"}),
+        json!({"title":"premature","priority":0,"status":"shipped"}),
+    ] {
+        let result = send(&state, &token, "tools/call", json!({
+            "name":"task_create", "arguments":args
+        })).await;
+        assert_eq!(result["result"]["isError"], true, "{result}");
+    }
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM change WHERE state = 'pending'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(pending, 0);
 }

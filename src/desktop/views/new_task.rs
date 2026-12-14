@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::board::str_at;
 use super::task::{Held, Intake};
-use super::projects::{label_picker, person_option, DEFAULT_PRIORITY, LABELS_KEY, PEOPLE_KEY, PRIORITIES};
+use super::projects::{label_picker, person_option, LABELS_KEY, PEOPLE_KEY, PRIORITIES};
 use crate::desktop::design::{colour, space, text, viz, widgets as w};
 use crate::desktop::App;
 
@@ -18,11 +18,40 @@ const KEY: &str = "newtask:create";
 const LABEL_KEY: &str = "newtask:label";
 const FILE_KEY: &str = "newtask:file";
 
+/// Shared by standalone, project and inline project creation.
+#[derive(Default)]
+pub(super) struct TaskFields {
+    priority: Option<String>,
+    pub status: Option<String>,
+}
+
+impl TaskFields {
+    pub fn priority(&self) -> Option<i32> {
+        self.priority.as_deref()?.parse().ok()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.priority().is_some() && self.status.is_some()
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, assignee: Option<&str>, me: &str) {
+        let mine = !me.is_empty() && assignee == Some(me);
+        if !mine && self.status.as_deref() != Some("open") {
+            self.status = None;
+        }
+        let choices = [("open", "Open"), ("in_progress", "In progress"), ("blocked", "Blocked")];
+        let statuses = if mine { &choices[..] } else { &choices[..1] };
+        viz::select(ui, "Priority *", &super::projects::owned(&PRIORITIES), &mut self.priority);
+        viz::select(ui, "Status *", &super::projects::owned(statuses), &mut self.status)
+            .on_hover_text("Only your own tasks can start in progress or blocked.");
+    }
+}
+
 pub struct Draft {
     title: String,
     body: String,
     assignee: Option<String>,
-    priority: Option<String>,
+    fields: super::new_task::TaskFields,
     category: Option<String>,
     project: Option<String>,
     /// Label ids, in the order they were picked.
@@ -54,7 +83,7 @@ pub fn open(app: &mut App) {
         title: String::new(),
         body: String::new(),
         assignee: me.filter(|m| !m.is_empty()),
-        priority: Some(DEFAULT_PRIORITY.to_owned()),
+        fields: Default::default(),
         category: None,
         project: None,
         labels: Vec::new(),
@@ -152,12 +181,12 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
     let error = net.error(KEY).map(str::to_owned);
     let people: Vec<(String, String)> = super::board::array(net.data(PEOPLE_KEY)).iter().map(person_option).collect();
     let projects = super::triage::projects(net);
-    let priorities = super::projects::owned(&PRIORITIES);
     let categories = super::projects::owned(&super::triage::CATEGORIES);
 
+    let me = net.data("__me").map(|m| str_at(m, "personId")).unwrap_or_default();
     let busy = d.sent;
     let preparing = d.intake.working();
-    let ready = !d.title.trim().is_empty() && !busy && preparing == 0;
+    let ready = !d.title.trim().is_empty() && d.fields.ready() && !busy && preparing == 0;
     let submit_keys = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     let (mut go, mut close) = (ready && submit_keys, false);
     let modal = super::agents::dialog(ctx, "new-task", super::agents::DIALOG_W * 1.2, |ui| {
@@ -194,7 +223,7 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::SM);
             viz::select(ui, "Unassigned", &people, &mut d.assignee);
-            viz::select(ui, "P2 Normal", &priorities, &mut d.priority);
+            d.fields.show(ui, d.assignee.as_deref(), me);
             viz::select(ui, "No category", &categories, &mut d.category);
             viz::select(ui, "No project", &projects, &mut d.project);
             if ui.available_width() < LABELS_W {
@@ -222,12 +251,13 @@ pub fn ui(app: &mut App, ctx: &egui::Context) {
     if let Some(body) = new_label {
         net.post(LABEL_KEY, "/api/user/labels", body);
     }
-    if go {
+    if go && d.fields.ready() {
         let body = json!({
             "title": d.title.trim(),
             "body": d.body.trim(),
             "assigneeId": d.assignee,
-            "priority": d.priority.as_deref().and_then(|p| p.parse::<i32>().ok()).unwrap_or(2),
+            "priority": d.fields.priority(),
+            "status": d.fields.status,
             "category": d.category,
             "projectId": d.project,
             "labelIds": d.labels,

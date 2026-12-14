@@ -15,8 +15,13 @@ approve or reject. Do not assume the task exists after a proposed call.
 | `phaseId` | uuid | no | The phase to create the task in. |
 | `projectId` | uuid | no | Without `phaseId`: the project's first phase. Must be live. |
 | `title` | string | yes | Non-empty. |
-| `body` | string | no | Defaults to empty. |
-| `priority` | integer | no | 0 (highest) to 4. Defaults to 2. |
+| `body` | string | no | Describe the problem, scope, source and verification criteria. |
+| `priority` | integer | yes | 0 urgent, 1 high, 2 normal, 3 low, 4 someday. |
+| `status` | string | yes | `open`. MCP creates unassigned tasks. |
+
+Search first with `task_search` to avoid duplicates. After an applied create,
+use the returned entity ID and `task_update` with `personEmail` to assign it.
+Verify with `task_get`. Attach the PR with `artifact_add` when available.
 
 ## Returns
 
@@ -28,7 +33,7 @@ Proposed: `{"status":"proposed","changeId":"…"}`.
 ```json
 {"jsonrpc":"2.0","id":6,"method":"tools/call",
  "params":{"name":"task_create",
-           "arguments":{"phaseId":"…","title":"wire the MCP surface","priority":1}}}
+           "arguments":{"phaseId":"…","title":"wire the MCP surface","priority":1,"status":"open","body":"Verify read-only access cannot mutate tasks."}}}
 ```
 
 Required scope: `propose` or `write`.

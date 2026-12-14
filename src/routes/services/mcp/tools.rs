@@ -77,7 +77,7 @@ pub fn all() -> Vec<ToolDef> {
         ToolDef {
             name: "task_create",
             description: "Create a task: in a phase, in a project's first phase (projectId), or \
-                          standalone with neither. With only the 'propose' scope this queues a \
+                          standalone with neither. Include scope and acceptance criteria in body. Start open, assign with task_update. With only the 'propose' scope this queues a \
                           pending change instead of creating anything.",
             scope: "propose",
             input_schema: schema(
@@ -86,9 +86,10 @@ pub fn all() -> Vec<ToolDef> {
                     "projectId": uuid,
                     "title": { "type": "string" },
                     "body": { "type": "string" },
-                    "priority": { "type": "integer", "minimum": 0, "maximum": 4, "default": 2 },
+                    "priority": { "type": "integer", "minimum": 0, "maximum": 4 },
+                    "status": { "type": "string", "enum": ["open"] },
                 }),
-                &["title"],
+                &["title", "priority", "status"],
             ),
             doc: include_str!("docs/task_create.md"),
         },

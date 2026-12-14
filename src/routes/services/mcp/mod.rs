@@ -263,7 +263,9 @@ async fn call_tool(state: &AppState, caller: &Caller, name: &str, args: &Value) 
                 opt_uuid_arg(&args, "projectId")?,
                 str_arg(&args, "title")?,
                 opt_str_arg(&args, "body").unwrap_or_default(),
-                args.get("priority").and_then(Value::as_i64).unwrap_or(2) as i32,
+                args.get("priority").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| AppError::BadRequest("priority must be an integer from 0 to 4".into()))?,
+                str_arg(&args, "status")?,
             )
             .await?,
         ),

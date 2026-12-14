@@ -235,7 +235,7 @@ fn results(tasks: Option<&Value>, projects: Option<&Value>, query: &str, can_wri
     let mut pages = vec![
         ("Inbox", Target::Tab(Tab::Inbox)),
         ("My work", Target::Tab(Tab::MyTasks)),
-        ("Team", Target::Tab(Tab::Home)),
+        ("Home", Target::Tab(Tab::Home)),
         ("All tasks", Target::Tab(Tab::AllTasks)),
         ("Projects", Target::Tab(Tab::Projects)),
         ("Agents", Target::Tab(Tab::Agents)),

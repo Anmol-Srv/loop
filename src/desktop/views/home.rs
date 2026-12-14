@@ -1,10 +1,6 @@
-//! Team: the dashboard.
-//!
-//! The previous version was a column of cards — the right unit for three
-//! items and the wrong one for twenty, because you cannot count a column of
-//! cards. This is what a lead reads: what is going wrong, what finished, who
-//! holds what and which agents are at work. The full list is All tasks, and
-//! a click here opens it already narrowed.
+//! Home shows team progress or work currently assigned to the viewer.
+//! The same rollup feeds the Inbox team digest. Project alerts, workload
+//! and active agents belong to the team view only.
 //!
 //! Two fetches. `GET /api/user/home` carries the projects rollup and the team
 //! band; other views drop it under the key `"home"` when they change a task,
@@ -32,7 +28,7 @@ use serde_json::Value;
 use super::menus::Viewer;
 use crate::desktop::design::table::{self, Col};
 use crate::desktop::design::{
-    avatar, cards as c, colour, radius, shell, size, space, status_colour, status_label, text, theme,
+    avatar, cards as c, colour, radius, shell, size, space, status_colour, status_label, text, theme, viz,
     widgets as w,
 };
 use crate::desktop::net::{memo, Net};
@@ -86,7 +82,7 @@ pub(super) enum Quick {
 impl Quick {
     pub(super) fn holds(self, t: &Value) -> bool {
         match self {
-            Quick::DoneWeek => done_days(t).is_some_and(|d| d < WEEK as i64),
+            Quick::DoneWeek => done_days(t).is_some_and(|d| (0..WEEK as i64).contains(&d)),
         }
     }
 }
@@ -94,12 +90,11 @@ impl Quick {
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     let viewer = Viewer::of(app);
     let mut new_task = false;
-    shell::page_title(ui, "Team", "", |ui| {
+    shell::page_title(ui, "Home", "", |ui| {
         if viewer.can_write {
             new_task = super::new_task::button(ui);
         }
     });
-    autopilot_strip(app, ui);
     body(app, ui);
     if new_task {
         super::new_task::open(app);
@@ -126,7 +121,7 @@ pub fn digest(ctx: &egui::Context, net: &mut Net) -> String {
     }
     let stamp = (net.generation(HOME), net.generation(TASKS), Utc::now().timestamp() / 3600);
     let (home, tasks) = (net.shared(HOME), net.shared(TASKS));
-    let d = memo(ctx, egui::Id::new(DERIVED), stamp, || derive(home, tasks));
+    let d = memo(ctx, egui::Id::new(DERIVED), stamp, || derive(home, tasks, None));
     let mut parts = Vec::new();
     match d.alerts.len() {
         0 => {}
@@ -172,6 +167,15 @@ fn autopilot_line(today: &Value) -> Option<String> {
 
 fn body(app: &mut App, ui: &mut egui::Ui) {
     let my_person_id = me_str(app, "personId");
+    let scope = ui.id().with("home:scope");
+    let mut personal = ui.ctx().data(|d| d.get_temp(scope)).unwrap_or(false);
+    if let Some(index) = c::tabs(ui, &["Team", "My progress"], usize::from(personal)) {
+        personal = index == 1;
+        ui.ctx().data_mut(|d| d.insert_temp(scope, personal));
+    }
+    if !personal {
+        autopilot_strip(app, ui);
+    }
     let net = app.net.as_mut().unwrap();
 
     net.get_once(HOME, "/api/user/home");
@@ -186,7 +190,9 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
     // ponytail: hourly, so "stalled" can trail the real moment by up to an hour.
     let stamp = (net.generation(HOME), net.generation(TASKS), Utc::now().timestamp() / 3600);
     let (home, tasks) = (net.shared(HOME), net.shared(TASKS));
-    let d = memo(ui.ctx(), egui::Id::new(DERIVED), stamp, || derive(home, tasks));
+    let owner = personal.then_some(my_person_id.as_str());
+    let key = egui::Id::new(DERIVED);
+    let d = memo(ui.ctx(), owner.map_or(key, |id| key.with(id)), stamp, || derive(home, tasks, owner));
 
     if let Some(err) = &error {
         if w::error_retry(ui, err) {
@@ -200,6 +206,10 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         w::loading(ui, "Loading your dashboard");
         return;
     }
+
+    ui.add_space(space::MD);
+    progress(ui, &d);
+    ui.add_space(space::LG);
 
     // ---- what a lead opens this page for: the list of things going wrong
     let mut go: Option<Target> = None;
@@ -215,16 +225,18 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         go = Some(Target::Task(id));
     }
     if show_all {
-        narrowed = Some((Some(Quick::DoneWeek), None));
+        narrowed = Some((Some(Quick::DoneWeek), personal.then(|| me_str(app, "email"))));
     }
-    ui.add_space(space::LG);
-    if let Some(email) = team(ui, &d) {
-        narrowed = Some((None, Some(email)));
-    }
+    if !personal {
+        ui.add_space(space::LG);
+        if let Some(email) = team(ui, &d) {
+            narrowed = Some((None, Some(email)));
+        }
 
-    // ---- whose agents are holding what, right now
-    if let Some(id) = super::agent_session::at_work(ui, app.net.as_mut().unwrap(), &my_person_id) {
-        go = Some(Target::Task(id));
+        // ---- whose agents are holding what, right now
+        if let Some(id) = super::agent_session::at_work(ui, app.net.as_mut().unwrap(), &my_person_id) {
+            go = Some(Target::Task(id));
+        }
     }
     ui.add_space(space::XXL);
 
@@ -255,6 +267,7 @@ struct Derived {
     all: Vec<Row>,
     alerts: Vec<Alert>,
     completed: CompletedFigures,
+    mix: Mix,
     /// Everyone holding live work, busiest first.
     team: Vec<Member>,
     /// Indexes into `all` of what finished in the last seven days, newest first.
@@ -280,11 +293,11 @@ impl Derived {
     }
 }
 
-fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
+fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>, owner: Option<&str>) -> Derived {
     let home = home.unwrap_or_else(|| Arc::new(Value::Null));
     let tasks = tasks.unwrap_or_else(|| Arc::new(Value::Null));
     let rows: &[Value] = tasks.as_array().map(Vec::as_slice).unwrap_or_default();
-    let projects = list(&home, "projects");
+    let projects = if owner.is_some() { Vec::new() } else { list(&home, "projects") };
 
     // Every task in the workspace, newest first. The list should not reshuffle
     // when a filter narrows it.
@@ -300,6 +313,10 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
     let by_id: HashMap<&str, &Value> =
         order.iter().filter_map(|&i| Some((str_at(&rows[i], "id")?, &rows[i]))).collect();
 
+    // Keep blocker lookups workspace-wide even when a teammate holds the dependency.
+    if let Some(id) = owner {
+        order.retain(|&i| !id.is_empty() && str_at(&rows[i], "assigneePersonId") == Some(id));
+    }
     let all: Vec<Row> = order
         .iter()
         .map(|&i| {
@@ -322,10 +339,11 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>) -> Derived {
     Derived {
         alerts: attention(&projects, &live, &by_id),
         completed: completed_figures(&live),
+        mix: Mix::from_rows(&live),
         team: members(&all, rows),
         finished: {
             let mut f: Vec<usize> = (0..all.len())
-                .filter(|&i| all[i].bucket != "dropped" && all[i].done_days.is_some_and(|d| d < WEEK as i64))
+                .filter(|&i| all[i].bucket != "dropped" && all[i].done_days.is_some_and(|d| (0..WEEK as i64).contains(&d)))
                 .collect();
             f.sort_by(|&a, &b| {
                 str_at(&rows[all[b].at], "doneAt").unwrap_or_default().cmp(str_at(&rows[all[a].at], "doneAt").unwrap_or_default())
@@ -583,14 +601,11 @@ pub(super) fn count_tab(ui: &mut egui::Ui, word: &str, n: usize, on: bool, alarm
     r
 }
 
-/// This week: what finished each day, large enough to read, beside the list of
-/// what finished. Returns a task to open, or `true` for "show them all".
+/// The five most recent finishes and a link to the full filtered list.
 fn this_week(ui: &mut egui::Ui, d: &Derived, rows: &[Value]) -> (Option<String>, bool) {
     let mut open = None;
     let mut all = false;
-    shell::section_count_with(ui, "Finished this week", d.completed.total, |ui| {
-        week_bars(ui, &d.completed.weeks);
-    });
+    shell::section_count_with(ui, "Finished this week", d.completed.total, |_| {});
     if d.finished.is_empty() {
         w::muted(ui, "Nothing finished in the last seven days yet.");
         return (open, all);
@@ -690,21 +705,77 @@ fn completed_figures(rows: &[&Value]) -> CompletedFigures {
     CompletedFigures { total: weeks[WEEKS - 1], weeks }
 }
 
-fn week_bars(ui: &mut egui::Ui, weeks: &[usize; WEEKS]) {
-    let (bar_w, gap, h) = (6.0, 3.0, text::SMALL);
-    let (rect, r) =
-        ui.allocate_exact_size(egui::vec2(WEEKS as f32 * (bar_w + gap) - gap, h), egui::Sense::hover());
-    let top = weeks.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let ink = status_colour("shipped");
-    for (i, n) in weeks.iter().enumerate() {
-        let x = rect.left() + i as f32 * (bar_w + gap);
-        let bar_h = (*n as f32 / top * h).max(2.0);
-        let bar = egui::Rect::from_min_max(egui::pos2(x, rect.bottom() - bar_h), egui::pos2(x + bar_w, rect.bottom()));
-        let fill = if i == WEEKS - 1 { ink } else { ink.gamma_multiply(0.4) };
-        ui.painter().rect_filled(bar, 1.5, fill);
+#[derive(Default)]
+struct Mix {
+    // Not started, active (including research and handoff), blocked, finished.
+    states: [usize; 4],
+    priorities: [usize; 5],
+}
+
+impl Mix {
+    fn from_rows(rows: &[&Value]) -> Self {
+        let mut mix = Self::default();
+        for t in rows {
+            let state = match bucket(t) {
+                _ if finished(t) => 3,
+                "open" => 0,
+                "blocked" => 2,
+                _ => 1,
+            };
+            mix.states[state] += 1;
+            if state != 3 {
+                if let Some(count) = mix.priorities.get_mut(num(t, "priority") as usize) {
+                    *count += 1;
+                }
+            }
+        }
+        mix
     }
-    let spoken = weeks.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-    r.on_hover_text(format!("Finished per week, oldest first: {spoken}"));
+}
+
+fn progress(ui: &mut egui::Ui, d: &Derived) {
+    let total: usize = d.mix.states.iter().sum();
+    if total == 0 {
+        w::muted(ui, "No tasks in this view yet.");
+        return;
+    }
+    let done = d.mix.states[3];
+    let remaining = total - done;
+    let slices = [
+        ("Open", "open"), ("Active", "in_progress"), ("Blocked", "blocked"), ("Finished", "shipped"),
+    ];
+    let slices: Vec<_> = slices.iter().zip(d.mix.states).map(|(&(label, status), count)| {
+        viz::Slice { label, count, colour: status_colour(status) }
+    }).collect();
+    viz::row(ui, ui.id().with("progress"), &mut [
+        &mut |ui, h| viz::card(ui, "Task progress", &format!("{done} of {total} finished"), h, |ui| {
+            viz::donut(ui, &slices, &format!("{:.0}%", 100.0 * done as f64 / total as f64), "finished");
+        }),
+        &mut |ui, h| viz::card(ui, "Remaining by priority", &remaining.to_string(), h, |ui| {
+            for (i, (_, label)) in super::projects::PRIORITIES.iter().enumerate() {
+                let count = d.mix.priorities[i];
+                let ink = match i {
+                    0 => colour::DANGER(),
+                    1 => colour::WARN(),
+                    _ => status_colour("in_progress"),
+                };
+                viz::bar_row(ui, label, count as f32 / remaining.max(1) as f32, ink, &count.to_string(), 84.0);
+            }
+        }),
+    ]);
+    ui.add_space(space::MD);
+    let weeks = &d.completed.weeks;
+    let delta = weeks[WEEKS - 1] as i64 - weeks[WEEKS - 2] as i64;
+    viz::card(ui, "Weekly completions", "Last 8 weeks", 0.0, |ui| {
+        viz::headline(ui, &d.completed.total.to_string(), &format!("last 7 days  ·  {delta:+} vs previous 7 days"));
+        let today = Local::now().date_naive();
+        let dates: [String; WEEKS] = std::array::from_fn(|i| {
+            (today - chrono::Duration::days(((WEEKS - 1 - i) * WEEK) as i64)).format("%d %b").to_string()
+        });
+        let labels = dates.each_ref().map(String::as_str);
+        viz::columns(ui, &weeks.map(|n| n as f32), &labels, status_colour("shipped"));
+        w::caption(ui, "Each date marks the end of a seven-day period.");
+    });
 }
 
 /// The small agent mark beside an owner whose task is with one of their
@@ -875,4 +946,31 @@ pub(super) fn handled(net: &mut Net, task: &str, kind: Option<&str>) {
 
 fn num(value: &Value, key: &str) -> i64 {
     value.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn progress_scopes_work_and_counts_only_live_tasks() {
+        let today = Local::now();
+        let tasks = Arc::new(json!([
+            {"assigneePersonId":"me","priority":4,"status":"open"},
+            {"assigneePersonId":"me","priority":1,"status":"blocked"},
+            {"assigneePersonId":"me","status":"completed","doneAt":today},
+            {"assigneePersonId":"them","status":"shipped","doneAt":today - chrono::Duration::days(9)},
+            {"status":"in_progress","priority":0},
+            {"assigneePersonId":"me","status":"dropped"},
+            {"assigneePersonId":"me","status":"triage"}
+        ]));
+        let team = derive(None, Some(tasks.clone()), None);
+        assert_eq!(team.mix.states, [1, 1, 1, 2]);
+        assert_eq!(team.completed.weeks, [0, 0, 0, 0, 0, 0, 1, 1]);
+        let mine = derive(None, Some(tasks), Some("me"));
+        assert_eq!(mine.mix.states, [1, 0, 1, 1]);
+        assert_eq!(mine.mix.priorities, [0, 1, 0, 0, 1]);
+        assert_eq!(mine.completed.weeks, [0, 0, 0, 0, 0, 0, 0, 1]);
+    }
 }

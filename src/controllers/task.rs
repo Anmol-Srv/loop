@@ -26,7 +26,11 @@ pub async fn create(
     title: String,
     body: String,
     priority: i32,
+    status: String,
 ) -> AppResult<Outcome<Task>> {
+    if status != "open" {
+        return Err(AppError::BadRequest("unassigned tasks must start open".into()));
+    }
     if title.trim().is_empty() {
         return Err(AppError::BadRequest("title is required".into()));
     }
@@ -37,7 +41,7 @@ pub async fn create(
     let id = Uuid::new_v4();
     let patch = json!({
         "phase_id": phase_id, "project_id": project_id, "title": title, "body": body,
-        "priority": priority
+        "priority": priority, "status": status
     });
 
     if !actor.can_apply {
@@ -53,8 +57,8 @@ pub async fn create(
     };
 
     let task: Task = sqlx::query_as(&format!(
-        "INSERT INTO task (id, phase_id, title, body, priority, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO task (id, phase_id, title, body, priority, created_by, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {TASK_COLUMNS}"
     ))
     .bind(id)
@@ -63,6 +67,7 @@ pub async fn create(
     .bind(&body)
     .bind(priority)
     .bind(actor.person_id)
+    .bind(status)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| match &e {
