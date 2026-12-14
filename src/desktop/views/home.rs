@@ -1,6 +1,5 @@
 //! Home shows team progress or work currently assigned to the viewer.
-//! Project alerts, workload
-//! and active agents belong to the team view only.
+//! Project alerts, workload and active agents belong to the team view only.
 //!
 //! Two fetches. `GET /api/user/home` carries the projects rollup and the team
 //! band; other views drop it under the key `"home"` when they change a task,
@@ -17,6 +16,9 @@
 //! Approvals are gone from this page: the inbox owns them. Nobody takes work
 //! here: a task is handed out when it is written, and its assignee is the
 //! only one who can move it.
+
+mod analytics;
+use analytics::Activity;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -77,11 +79,13 @@ const ATTENTION_COLS: [Col; 3] = [
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Quick {
     DoneWeek,
+    Remaining,
 }
 
 impl Quick {
     pub(super) fn holds(self, t: &Value) -> bool {
         match self {
+            Quick::Remaining => !finished(t) && !matches!(str_at(t, "status"), Some("triage" | "dropped")),
             Quick::DoneWeek => done_days(t).is_some_and(|d| (0..WEEK as i64).contains(&d)),
         }
     }
@@ -177,13 +181,16 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
 
-    ui.add_space(space::MD);
-    progress(ui, &d);
-    ui.add_space(space::LG);
+    if let Some(priority) = analytics::progress(ui, &d) {
+        super::mytasks::show_remaining(ui.ctx(), priority, personal.then(|| me_str(app, "email")));
+        app.tab = Tab::AllTasks;
+        return;
+    }
 
     // ---- what a lead opens this page for: the list of things going wrong
     let mut go: Option<Target> = None;
     if !d.alerts.is_empty() {
+        ui.add_space(space::XS);
         attention_list(ui, &d.alerts, &mut go);
     }
 
@@ -236,7 +243,7 @@ struct Derived {
     /// Every task, newest first, dropped included.
     all: Vec<Row>,
     alerts: Vec<Alert>,
-    completed: CompletedFigures,
+    activity: Activity,
     mix: Mix,
     /// Everyone holding live work, busiest first.
     team: Vec<Member>,
@@ -308,7 +315,7 @@ fn derive(home: Option<Arc<Value>>, tasks: Option<Arc<Value>>, owner: Option<&st
 
     Derived {
         alerts: attention(&projects, &live, &by_id),
-        completed: completed_figures(&live),
+        activity: Activity::from_rows(&live, Local::now().date_naive()),
         mix: Mix::from_rows(&live),
         team: members(&all, rows),
         finished: {
@@ -464,9 +471,7 @@ fn attention_list(ui: &mut egui::Ui, alerts: &[Alert], go: &mut Option<Target>) 
         if w::link(ui, if all { "Show less" } else { "Show all" }).clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(all_id, !all));
         }
-        if !all {
-            w::caption(ui, &format!("the {} most severe", shown.len()));
-        }
+
     });
     let clicked = table::show(ui, ATTENTION, &ATTENTION_COLS, shown.len(), |row, i| {
         let a = &shown[i];
@@ -575,7 +580,7 @@ pub(super) fn count_tab(ui: &mut egui::Ui, word: &str, n: usize, on: bool, alarm
 fn this_week(ui: &mut egui::Ui, d: &Derived, rows: &[Value]) -> (Option<String>, bool) {
     let mut open = None;
     let mut all = false;
-    shell::section_count_with(ui, "Finished this week", d.completed.total, |_| {});
+    shell::section_count_with(ui, "Finished this week", d.finished.len(), |_| {});
     if d.finished.is_empty() {
         w::muted(ui, "Nothing finished in the last seven days yet.");
         return (open, all);
@@ -653,28 +658,6 @@ fn team(ui: &mut egui::Ui, d: &Derived) -> Option<String> {
     picked
 }
 
-/// Finishes per week for the last eight, bucketed on `doneAt`: the moment
-/// the task reached the end of its track, not the last time anyone touched it.
-/// `total` is this week's.
-struct CompletedFigures {
-    total: usize,
-    weeks: [usize; WEEKS],
-}
-
-fn completed_figures(rows: &[&Value]) -> CompletedFigures {
-    let today = Local::now().date_naive();
-    let mut weeks = [0usize; WEEKS];
-    for t in rows {
-        let Some(raw) = str_at(t, "doneAt") else { continue };
-        let Ok(when) = DateTime::parse_from_rfc3339(raw) else { continue };
-        let days = (today - when.with_timezone(&Local).date_naive()).num_days();
-        if (0..(WEEKS * WEEK) as i64).contains(&days) {
-            weeks[WEEKS - 1 - days as usize / WEEK] += 1;
-        }
-    }
-    CompletedFigures { total: weeks[WEEKS - 1], weeks }
-}
-
 #[derive(Default)]
 struct Mix {
     // Not started, active (including research and handoff), blocked, finished.
@@ -701,51 +684,6 @@ impl Mix {
         }
         mix
     }
-}
-
-fn progress(ui: &mut egui::Ui, d: &Derived) {
-    let total: usize = d.mix.states.iter().sum();
-    if total == 0 {
-        w::muted(ui, "No tasks in this view yet.");
-        return;
-    }
-    let done = d.mix.states[3];
-    let remaining = total - done;
-    let slices = [
-        ("Open", "open"), ("Active", "in_progress"), ("Blocked", "blocked"), ("Finished", "shipped"),
-    ];
-    let slices: Vec<_> = slices.iter().zip(d.mix.states).map(|(&(label, status), count)| {
-        viz::Slice { label, count, colour: status_colour(status) }
-    }).collect();
-    viz::row(ui, ui.id().with("progress"), &mut [
-        &mut |ui, h| viz::card(ui, "Task progress", &format!("{done} of {total} finished"), h, |ui| {
-            viz::donut(ui, &slices, &format!("{:.0}%", 100.0 * done as f64 / total as f64), "finished");
-        }),
-        &mut |ui, h| viz::card(ui, "Remaining by priority", &remaining.to_string(), h, |ui| {
-            for (i, (_, label)) in super::projects::PRIORITIES.iter().enumerate() {
-                let count = d.mix.priorities[i];
-                let ink = match i {
-                    0 => colour::DANGER(),
-                    1 => colour::WARN(),
-                    _ => status_colour("in_progress"),
-                };
-                viz::bar_row(ui, label, count as f32 / remaining.max(1) as f32, ink, &count.to_string(), 84.0);
-            }
-        }),
-    ]);
-    ui.add_space(space::MD);
-    let weeks = &d.completed.weeks;
-    let delta = weeks[WEEKS - 1] as i64 - weeks[WEEKS - 2] as i64;
-    viz::card(ui, "Weekly completions", "Last 8 weeks", 0.0, |ui| {
-        viz::headline(ui, &d.completed.total.to_string(), &format!("last 7 days  ·  {delta:+} vs previous 7 days"));
-        let today = Local::now().date_naive();
-        let dates: [String; WEEKS] = std::array::from_fn(|i| {
-            (today - chrono::Duration::days(((WEEKS - 1 - i) * WEEK) as i64)).format("%d %b").to_string()
-        });
-        let labels = dates.each_ref().map(String::as_str);
-        viz::columns(ui, &weeks.map(|n| n as f32), &labels, status_colour("shipped"));
-        w::caption(ui, "Each date marks the end of a seven-day period.");
-    });
 }
 
 /// The small agent mark beside an owner whose task is with one of their
@@ -924,6 +862,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn activity_counts_local_days_and_separate_finish_dates() {
+        let now = Local::now();
+        let ago = |days| now - chrono::Duration::days(days);
+        let a = json!({"createdAt":ago(7), "doneAt":ago(6)});
+        let b = json!({"createdAt":ago(55), "doneAt":now});
+        let c = json!({"createdAt":ago(56), "doneAt":ago(-1)});
+        let series = Activity::from_rows(&[&a,&b,&c], now.date_naive());
+        assert_eq!(series.weeks.map(|b| b.created), [1,0,0,0,0,0,1,0]);
+        assert_eq!(series.days.map(|b| b.finished), [1,0,0,0,0,0,1]);
+        assert_eq!(series.weeks[7].finished, 2);
+        assert_eq!(series.days.iter().map(|b| b.created).sum::<usize>(), 0);
+        assert!(!Quick::Remaining.holds(&json!({"status":"dropped"})));
+        assert!(!Quick::Remaining.holds(&json!({"status":"shipped","doneAt":now})));
+    }
+
+    #[test]
     fn progress_scopes_work_and_counts_only_live_tasks() {
         let today = Local::now();
         let tasks = Arc::new(json!([
@@ -937,10 +891,10 @@ mod tests {
         ]));
         let team = derive(None, Some(tasks.clone()), None);
         assert_eq!(team.mix.states, [1, 1, 1, 2]);
-        assert_eq!(team.completed.weeks, [0, 0, 0, 0, 0, 0, 1, 1]);
+        assert_eq!(team.activity.weeks.map(|b| b.finished), [0, 0, 0, 0, 0, 0, 1, 1]);
         let mine = derive(None, Some(tasks), Some("me"));
         assert_eq!(mine.mix.states, [1, 0, 1, 1]);
         assert_eq!(mine.mix.priorities, [0, 1, 0, 0, 1]);
-        assert_eq!(mine.completed.weeks, [0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(mine.activity.weeks.map(|b| b.finished), [0, 0, 0, 0, 0, 0, 0, 1]);
     }
 }

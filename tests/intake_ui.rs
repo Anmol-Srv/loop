@@ -530,7 +530,7 @@ fn an_empty_inbox_says_what_lands_there() {
     let app = RefCell::new(None);
     let p = page(&app, &f, Tab::Inbox, None, (1440.0, 1100.0), false);
     assert!(p.has("Nothing waits on you."));
-    assert!(!p.has_part("Team:") && !p.has("Weekly completions"));
+    assert!(!p.has_part("Team:") && !p.has("Task activity"));
     assert!(p.has_part("Filings, agent questions, plans"));
 }
 
@@ -874,7 +874,7 @@ fn inbox_navigation_stays_on_tasks_and_analytics_live_on_home() {
     p.harness.key_press(egui::Key::K);
     p.steps(3);
     assert!(p.has("Accept"), "K stays on the first filing");
-    assert!(!p.has("Weekly completions"));
+    assert!(!p.has("Task activity"));
     p.button("Home");
     assert!(tab(&p) == Tab::Home);
     assert!(p.has("Autopilot, last 24 hours: 2 plans approved, 1 task shipped"));

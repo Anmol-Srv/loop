@@ -193,6 +193,11 @@ pub(super) fn show_all(ctx: &egui::Context, quick: Option<Quick>, owner: Option<
     ctx.data_mut(|d| d.insert_temp(Scope::All.id(FILTERS), state));
 }
 
+pub(super) fn show_remaining(ctx: &egui::Context, priority: usize, owner: Option<String>) {
+    let state = State { quick: Some(Quick::Remaining), priority: Some(priority.to_string()), owner, ..State::default() };
+    ctx.data_mut(|d| d.insert_temp(Scope::All.id(FILTERS), state));
+}
+
 /// My Tasks: what is assigned to you.
 pub fn ui(app: &mut App, ui: &mut egui::Ui) {
     page(app, ui, Scope::Mine);
@@ -423,6 +428,7 @@ fn finish(app: &mut App, mut open_task: Option<String>, picked: Option<(Value, P
 
 fn quick_label(q: Quick) -> &'static str {
     match q {
+        Quick::Remaining => "Unfinished",
         Quick::DoneWeek => "Done this week",
     }
 }

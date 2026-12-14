@@ -454,10 +454,35 @@ fn home_switches_between_team_and_personal_progress() {
     let mut p = page(&app, &f, Tab::MyTasks, None, (1440.0, 1300.0), false);
     p.harness.get_by_label("Home").click();
     p.steps(4);
-    assert!(p.has("Weekly completions") && p.has("Remaining by priority"));
+    assert!(p.has("Task activity") && p.has("Remaining by priority"));
     assert!(p.has("0 of 2 finished"));
     p.harness.get_by_label("My progress").click();
     p.steps(4);
     assert!(p.has("0 of 1 finished"));
     assert!(!p.has("Live work per person"));
+}
+
+#[test]
+fn daily_activity_and_priority_drilldown_keep_the_personal_scope() {
+    let mut f = base();
+    let mut other = in_project();
+    other["priority"] = json!(1);
+    other["assigneePersonId"] = json!(PRIYA);
+    other["assigneeEmail"] = json!("priya@airtribe.live");
+    for (key, rows) in &mut f {
+        if matches!(*key, "home:tasks" | "mytasks:all") {
+            rows[1] = other.clone();
+        }
+    }
+    let app = RefCell::new(None);
+    let mut p = page(&app, &f, Tab::Home, None, (820.0, 1300.0), false);
+    p.harness.get_by_label("My progress").click();
+    p.steps(3);
+    p.harness.get_by_label("7 days").click();
+    p.steps(3);
+    assert!(p.harness.query_all_by_label_contains("1 created, 0 finished").next().is_some());
+    p.button("P1 High, 1 remaining");
+    assert!(p.app.borrow().as_ref().unwrap().tab == Tab::AllTasks);
+    assert!(p.has(ALONE_TITLE));
+    assert!(!p.has("Rate leads by role bucket"));
 }
